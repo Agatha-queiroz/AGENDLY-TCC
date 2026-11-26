@@ -161,7 +161,7 @@ function Index() {
               <div className="relative z-10 h-full w-full overflow-hidden rounded-tl-[8rem] rounded-br-[2rem] border border-border bg-card shadow-sm">
                 <img
                   src={heroStudio}
-                  alt="Interior minimalista de estúdio e recepção organizada"
+                  alt="Empreendedora organizando agendamentos de clientes em tablet e agenda"
                   width={1024}
                   height={1024}
                   className="h-full w-full object-cover"
