@@ -141,12 +141,12 @@ function ServicosPage() {
                 )}
               </div>
               <div className="mt-4 flex justify-end gap-1 border-t border-border pt-3">
-                <Button variant="ghost" size="icon-sm" onClick={() => openEdit(service)} aria-label="Editar serviço">
+                <Button variant="ghost" size="icon" onClick={() => openEdit(service)} aria-label="Editar serviço">
                   <Pencil className="size-3.5" />
                 </Button>
                 <Button
                   variant="ghost"
-                  size="icon-sm"
+                  size="icon"
                   onClick={() => deleteService.mutate(service.id)}
                   aria-label="Excluir serviço"
                   className="text-destructive hover:text-destructive"

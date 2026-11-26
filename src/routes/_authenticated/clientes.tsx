@@ -175,12 +175,12 @@ function ClientesPage() {
                   Histórico
                 </Button>
                 <div className="flex items-center gap-1">
-                  <Button variant="ghost" size="icon-sm" onClick={() => openEdit(client)} aria-label="Editar cliente">
+                  <Button variant="ghost" size="icon" onClick={() => openEdit(client)} aria-label="Editar cliente">
                     <Pencil className="size-3.5" />
                   </Button>
                   <Button
                     variant="ghost"
-                    size="icon-sm"
+                    size="icon"
                     onClick={() => deleteClient.mutate(client.id)}
                     aria-label="Excluir cliente"
                     className="text-destructive hover:text-destructive"
@@ -245,7 +245,7 @@ function ClientesPage() {
                   {futureAppts.map((a) => (
                     <div key={a.id} className="flex items-center justify-between rounded-lg border border-border p-3 text-sm">
                       <div>
-                        <p className="font-medium text-foreground">{a.services?.name ?? a.description || "Atendimento"}</p>
+                        <p className="font-medium text-foreground">{(a.services?.name ?? a.description) || "Atendimento"}</p>
                         <p className="font-mono text-xs text-muted-foreground">
                           {formatDateBR(a.appointment_date)} · {formatTimeShort(a.start_time)} - {formatTimeShort(a.end_time)}
                         </p>
@@ -267,7 +267,7 @@ function ClientesPage() {
                   {pastAppts.map((a) => (
                     <div key={a.id} className="flex items-center justify-between rounded-lg border border-border bg-muted/40 p-3 text-sm">
                       <div>
-                        <p className="font-medium text-foreground">{a.services?.name ?? a.description || "Atendimento"}</p>
+                        <p className="font-medium text-foreground">{(a.services?.name ?? a.description) || "Atendimento"}</p>
                         <p className="font-mono text-xs text-muted-foreground">
                           {formatDateBR(a.appointment_date)} · {formatTimeShort(a.start_time)}
                         </p>

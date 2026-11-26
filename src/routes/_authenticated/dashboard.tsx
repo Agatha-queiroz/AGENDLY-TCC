@@ -153,7 +153,7 @@ function DashboardPage() {
                       <div>
                         <p className="text-sm font-semibold text-foreground">{appt.clients?.name ?? "Cliente"}</p>
                         <p className="text-xs text-muted-foreground">
-                          {appt.services?.name ?? appt.description || "Atendimento"}
+                          {(appt.services?.name ?? appt.description) || "Atendimento"}
                           {appt.appointment_date !== today ? ` · ${formatDateBR(appt.appointment_date)}` : ""}
                         </p>
                       </div>

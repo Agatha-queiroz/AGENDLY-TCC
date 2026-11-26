@@ -48,7 +48,7 @@ function AuthenticatedLayout() {
     "Profissional";
   const initials = displayName
     .split(" ")
-    .map((p) => p[0])
+    .map((p: string) => p[0] ?? "")
     .join("")
     .slice(0, 2)
     .toUpperCase();

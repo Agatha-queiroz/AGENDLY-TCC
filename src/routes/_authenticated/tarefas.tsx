@@ -185,12 +185,12 @@ function TarefasPage() {
                 </div>
                 <div className="flex items-center gap-2">
                   <Badge variant="outline" className={statusMeta?.badgeClass}>{statusMeta?.label ?? task.status}</Badge>
-                  <Button variant="ghost" size="icon-sm" onClick={() => openEdit(task)} aria-label="Editar tarefa">
+                  <Button variant="ghost" size="icon" onClick={() => openEdit(task)} aria-label="Editar tarefa">
                     <Pencil className="size-3.5" />
                   </Button>
                   <Button
                     variant="ghost"
-                    size="icon-sm"
+                    size="icon"
                     onClick={() => deleteTask.mutate(task.id)}
                     aria-label="Excluir tarefa"
                     className="text-destructive hover:text-destructive"
