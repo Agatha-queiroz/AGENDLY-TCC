@@ -77,6 +77,10 @@
   --color-ivory: var(--ivory);
   --color-lavender: var(--lavender);
   --color-lavender-foreground: var(--lavender-foreground);
+  --color-mauve: var(--mauve);
+  --color-mauve-foreground: var(--mauve-foreground);
+  --color-terracotta: var(--terracotta);
+  --color-terracotta-foreground: var(--terracotta-foreground);
   --font-display: "Instrument Serif", Georgia, serif;
   --font-sans: "DM Sans", system-ui, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, monospace;
@@ -91,6 +95,10 @@
   --ivory: oklch(0.95 0.014 82);
   --lavender: oklch(0.79 0.042 318);
   --lavender-foreground: oklch(0.25 0.05 305);
+  --mauve: oklch(0.51 0.085 316);
+  --mauve-foreground: oklch(0.99 0.004 82);
+  --terracotta: oklch(0.56 0.115 44);
+  --terracotta-foreground: oklch(0.99 0.004 82);
 
   --background: var(--ivory);
   --foreground: oklch(0.27 0.012 305);

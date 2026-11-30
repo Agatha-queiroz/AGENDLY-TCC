@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { ArrowRight, Eye, EyeOff } from "lucide-react";
 import { toast } from "sonner";
 import { LovableMark } from "@lovable.dev/cloud-auth-js/react";
 import { AgendlyLogo } from "@/components/AgendlyLogo";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { supabase } from "@/integrations/supabase/client";
@@ -28,6 +30,8 @@ function AuthPage() {
   const [mode, setMode] = useState<"login" | "signup" | "forgot">("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [rememberMe, setRememberMe] = useState(true);
   const [name, setName] = useState("");
   const [loading, setLoading] = useState(false);
   const [signupSent, setSignupSent] = useState(false);
@@ -104,23 +108,91 @@ function AuthPage() {
   }
 
   return (
-    <div className="grid min-h-screen bg-background lg:grid-cols-12">
-      <div className="hidden flex-col justify-between bg-plum p-12 text-plum-foreground lg:col-span-5 lg:flex">
-        <Link to="/">
-          <AgendlyLogo inverted size="lg" />
-        </Link>
-        <div>
-          <h1 className="font-display text-5xl leading-tight">
-            Mais tempo para o que <span className="text-saffron">realmente importa.</span>
+    <div className="grid min-h-screen bg-card lg:grid-cols-12">
+      <div className="relative hidden flex-col justify-between overflow-hidden bg-mauve p-12 text-mauve-foreground lg:col-span-6 lg:flex">
+        <div className="relative z-10">
+          <Link to="/" className="inline-block">
+            <AgendlyLogo inverted />
+          </Link>
+          <p className="mt-10 font-mono text-[11px] uppercase tracking-[0.2em] text-saffron">
+            Gestão inteligente de agendamentos
+          </p>
+          <h1 className="mt-4 max-w-md font-display text-6xl leading-[1.02]">
+            Sua operação em ordem, todos os dias.
           </h1>
-          <p className="mt-4 max-w-sm text-sm leading-relaxed text-plum-foreground/75">
-            Gerencie compromissos, clientes, serviços, equipe e tarefas em um painel elegante e sem complicação.
+          <p className="mt-4 max-w-md text-sm leading-relaxed text-mauve-foreground/80">
+            Agenda, clientes e equipe conectados em uma experiência simples e profissional.
           </p>
         </div>
-        <p className="font-mono text-xs text-plum-foreground/60">Agendly · Plataforma de agendamentos</p>
+
+        <div className="relative z-10 mt-10 pt-4">
+          <div className="relative max-w-lg -rotate-1 rounded-2xl bg-card p-6 text-foreground shadow-xl">
+            <div className="flex items-start justify-between">
+              <div>
+                <p className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">Terça-feira</p>
+                <p className="font-display text-2xl text-foreground">25 de novembro</p>
+              </div>
+              <span className="rounded-full bg-lavender/40 px-3 py-1 font-mono text-[11px] text-plum">
+                8 horários
+              </span>
+            </div>
+
+            <div className="mt-5 grid grid-cols-5 gap-2 text-center font-mono text-xs">
+              {[
+                { d: "S", n: "24", active: false },
+                { d: "T", n: "25", active: true },
+                { d: "Q", n: "26", active: false },
+                { d: "Q", n: "27", active: false },
+                { d: "S", n: "28", active: false },
+              ].map((item) => (
+                <div
+                  key={item.n}
+                  className={`rounded-lg py-2 ${
+                    item.active ? "bg-mauve text-mauve-foreground" : "text-muted-foreground"
+                  }`}
+                >
+                  <p className="text-[10px] opacity-75">{item.d}</p>
+                  <p className="font-semibold">{item.n}</p>
+                </div>
+              ))}
+            </div>
+
+            <div className="mt-5 space-y-3 border-t border-border pt-4">
+              <div className="flex items-center gap-3">
+                <span className="font-mono text-xs text-muted-foreground">09:00</span>
+                <span className="h-7 w-0.5 rounded-full bg-terracotta" aria-hidden="true" />
+                <div>
+                  <p className="text-xs font-semibold text-foreground">Marina Costa</p>
+                  <p className="text-[11px] text-muted-foreground">Consultoria · 45 min</p>
+                </div>
+              </div>
+              <div className="flex items-center gap-3">
+                <span className="font-mono text-xs text-muted-foreground">10:30</span>
+                <span className="h-7 w-0.5 rounded-full bg-saffron" aria-hidden="true" />
+                <div>
+                  <p className="text-xs font-semibold text-foreground">Carlos Mendes</p>
+                  <p className="text-[11px] text-muted-foreground">Retorno · 30 min</p>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="absolute -bottom-4 right-4 w-44 rounded-xl border border-border bg-ivory p-4 text-foreground shadow-lg">
+            <p className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">Esta semana</p>
+            <p className="mt-1 font-display text-3xl leading-none text-plum">30</p>
+            <p className="text-[11px] text-muted-foreground">agendamentos</p>
+            <div className="mt-3 flex items-end gap-1.5" aria-hidden="true">
+              <span className="h-4 w-2.5 rounded-t bg-lavender" />
+              <span className="h-7 w-2.5 rounded-t bg-lavender" />
+              <span className="h-5 w-2.5 rounded-t bg-lavender" />
+              <span className="h-10 w-2.5 rounded-t bg-mauve" />
+              <span className="h-6 w-2.5 rounded-t bg-lavender" />
+            </div>
+          </div>
+        </div>
       </div>
 
-      <div className="flex flex-col items-center justify-center px-6 py-12 lg:col-span-7">
+      <div className="flex flex-col items-center justify-center bg-card px-6 py-12 lg:col-span-6">
         <div className="w-full max-w-md">
           <div className="mb-8 lg:hidden">
             <Link to="/">
@@ -139,20 +211,98 @@ function AuthPage() {
               </Button>
             </div>
           ) : (
-            <div className="rounded-xl border border-border bg-card p-8 shadow-xs">
-              <h2 className="font-display text-3xl text-plum">
-                {mode === "login" && "Acesse sua conta"}
+            <div className="p-2 sm:p-4">
+              <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-mauve">
+                Acesso à plataforma
+              </p>
+              <h2 className="mt-2 font-display text-5xl text-foreground">
+                {mode === "login" && "Bem-vindo de volta!"}
                 {mode === "signup" && "Crie sua conta"}
                 {mode === "forgot" && "Recuperar senha"}
               </h2>
-              <p className="mt-1.5 text-sm text-muted-foreground">
-                {mode === "login" && "Entre para gerenciar sua agenda e seus clientes."}
+              <p className="mt-2 text-sm text-muted-foreground">
+                {mode === "login" && "Acesse sua conta e continue de onde parou."}
                 {mode === "signup" && "Comece a organizar sua rotina profissional."}
                 {mode === "forgot" && "Informe seu e-mail para receber o link de redefinição."}
               </p>
 
+              <form onSubmit={handleSubmit} className="mt-8 space-y-5">
+                {mode === "signup" && (
+                  <div className="space-y-1.5">
+                    <Label htmlFor="name">Seu nome</Label>
+                    <Input id="name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Mariana Alves" className="h-11 bg-card" required />
+                  </div>
+                )}
+                <div className="space-y-1.5">
+                  <Label htmlFor="email">E-mail</Label>
+                  <Input id="email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="nome@empresa.com.br" className="h-11 bg-card" required />
+                </div>
+                {mode !== "forgot" && (
+                  <div className="space-y-1.5">
+                    <Label htmlFor="password">Senha</Label>
+                    <div className="relative">
+                      <Input
+                        id="password"
+                        type={showPassword ? "text" : "password"}
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder="Digite sua senha"
+                        className="h-11 bg-card pr-10"
+                        required
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((v) => !v)}
+                        aria-label={showPassword ? "Ocultar senha" : "Mostrar senha"}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                      >
+                        {showPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {mode === "login" && (
+                  <div className="flex items-center justify-between text-xs">
+                    <label className="flex cursor-pointer items-center gap-2 text-muted-foreground">
+                      <Checkbox checked={rememberMe} onCheckedChange={(v) => setRememberMe(Boolean(v))} />
+                      Manter conectado
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setMode("forgot")}
+                      className="font-medium text-mauve underline-offset-4 hover:underline"
+                    >
+                      Esqueceu sua senha?
+                    </button>
+                  </div>
+                )}
+
+                <Button
+                  type="submit"
+                  className="h-11 w-full bg-terracotta text-terracotta-foreground hover:bg-terracotta/90"
+                  disabled={loading}
+                >
+                  {loading
+                    ? "Aguarde..."
+                    : mode === "login"
+                      ? "Entrar"
+                      : mode === "signup"
+                        ? "Criar conta"
+                        : "Enviar link de recuperação"}
+                  {!loading && <ArrowRight className="size-4" />}
+                </Button>
+
+                <p className="text-center text-xs text-muted-foreground">
+                  • Ambiente seguro e acesso protegido
+                </p>
+              </form>
+
               {mode !== "forgot" && (
                 <div className="mt-6 space-y-2.5">
+                  <div className="relative py-1 text-center text-xs text-muted-foreground">
+                    <span className="bg-card px-2">ou continue com</span>
+                  </div>
                   <Button
                     type="button"
                     variant="outline"
@@ -176,63 +326,21 @@ function AuthPage() {
                     <LovableMark className="size-[18px]" />
                     Continuar com Lovable
                   </Button>
-                  <div className="relative py-2 text-center text-xs text-muted-foreground">
-                    <span className="bg-card px-2">ou com e-mail</span>
-                  </div>
                 </div>
               )}
-
-              <form onSubmit={handleSubmit} className="mt-2 space-y-4">
-                {mode === "signup" && (
-                  <div className="space-y-1.5">
-                    <Label htmlFor="name">Seu nome</Label>
-                    <Input id="name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Mariana Alves" required />
-                  </div>
-                )}
-                <div className="space-y-1.5">
-                  <Label htmlFor="email">E-mail</Label>
-                  <Input id="email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="voce@empresa.com" required />
-                </div>
-                {mode !== "forgot" && (
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between">
-                      <Label htmlFor="password">Senha</Label>
-                      {mode === "login" && (
-                        <button
-                          type="button"
-                          onClick={() => setMode("forgot")}
-                          className="text-xs text-muted-foreground underline-offset-4 hover:text-plum hover:underline"
-                        >
-                          Esqueceu a senha?
-                        </button>
-                      )}
-                    </div>
-                    <Input id="password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" required />
-                  </div>
-                )}
-                <Button type="submit" className="w-full" disabled={loading}>
-                  {loading
-                    ? "Aguarde..."
-                    : mode === "login"
-                      ? "Entrar"
-                      : mode === "signup"
-                        ? "Criar conta"
-                        : "Enviar link de recuperação"}
-                </Button>
-              </form>
 
               <div className="mt-6 text-center text-sm text-muted-foreground">
                 {mode === "login" ? (
                   <>
                     Ainda não tem conta?{" "}
-                    <button type="button" onClick={() => setMode("signup")} className="font-medium text-plum underline-offset-4 hover:underline">
+                    <button type="button" onClick={() => setMode("signup")} className="font-medium text-mauve underline-offset-4 hover:underline">
                       Cadastre-se
                     </button>
                   </>
                 ) : (
                   <>
                     Já possui conta?{" "}
-                    <button type="button" onClick={() => setMode("login")} className="font-medium text-plum underline-offset-4 hover:underline">
+                    <button type="button" onClick={() => setMode("login")} className="font-medium text-mauve underline-offset-4 hover:underline">
                       Entrar
                     </button>
                   </>

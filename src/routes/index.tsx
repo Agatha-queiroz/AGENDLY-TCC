@@ -1,9 +1,8 @@
 import { useEffect, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { ArrowRight, Bell, BarChart3, CalendarDays, Users, CheckCircle2, Clock } from "lucide-react";
+import { ArrowDown, ArrowRight, Bell, BarChart3, CalendarDays, Users, CheckCircle2 } from "lucide-react";
 import { AgendlyLogo } from "@/components/AgendlyLogo";
 import { supabase } from "@/integrations/supabase/client";
-import heroStudio from "@/assets/hero-studio.jpg";
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -80,21 +79,21 @@ function Index() {
 
   return (
     <div className="min-h-screen bg-background text-foreground">
-      <header className="bg-plum text-plum-foreground">
+      <header className="border-b border-border/60 bg-card/80 backdrop-blur-sm">
         <div className="mx-auto flex max-w-6xl items-center justify-between px-6 py-4">
           <Link to="/" aria-label="Agendly início">
-            <AgendlyLogo inverted />
+            <AgendlyLogo />
           </Link>
-          <nav className="hidden items-center gap-8 text-sm text-plum-foreground/80 md:flex">
-            <a href="#recursos" className="transition-colors hover:text-plum-foreground">Recursos</a>
-            <a href="#funcionalidades" className="transition-colors hover:text-plum-foreground">Funcionalidades</a>
-            <a href="#comecar" className="transition-colors hover:text-plum-foreground">Começar</a>
+          <nav className="hidden items-center gap-8 text-sm text-muted-foreground md:flex">
+            <a href="#recursos" className="transition-colors hover:text-plum">Recursos</a>
+            <a href="#funcionalidades" className="transition-colors hover:text-plum">Funcionalidades</a>
+            <a href="#comecar" className="transition-colors hover:text-plum">Começar</a>
           </nav>
           <div className="flex items-center gap-3">
             {isSignedIn ? (
               <Link
                 to="/dashboard"
-                className="inline-flex items-center gap-2 rounded-lg bg-saffron px-4 py-2 text-sm font-medium text-saffron-foreground transition-opacity hover:opacity-90"
+                className="inline-flex items-center gap-2 rounded-lg bg-terracotta px-4 py-2 text-sm font-medium text-terracotta-foreground transition-opacity hover:opacity-90"
               >
                 Ir para o painel
                 <ArrowRight className="size-4" />
@@ -103,13 +102,13 @@ function Index() {
               <>
                 <Link
                   to="/auth"
-                  className="px-3 py-2 text-sm font-medium text-plum-foreground/90 transition-colors hover:text-plum-foreground"
+                  className="px-3 py-2 text-sm font-medium text-plum transition-opacity hover:opacity-75"
                 >
                   Entrar
                 </Link>
                 <Link
                   to="/auth"
-                  className="inline-flex items-center rounded-lg bg-saffron px-4 py-2 text-sm font-medium text-saffron-foreground transition-opacity hover:opacity-90"
+                  className="inline-flex items-center rounded-lg bg-terracotta px-4 py-2 text-sm font-medium text-terracotta-foreground transition-opacity hover:opacity-90"
                 >
                   Começar agora
                 </Link>
@@ -120,60 +119,107 @@ function Index() {
       </header>
 
       <main>
-        <section className="mx-auto grid max-w-6xl items-center gap-12 px-6 py-16 md:grid-cols-12 md:py-24">
-          <div className="md:col-span-6">
-            <p className="mb-4 font-mono text-xs uppercase tracking-[0.2em] text-muted-foreground">
-              Gestão de agendamentos
-            </p>
-            <h1 className="font-display text-6xl leading-[0.98] tracking-tight text-plum sm:text-7xl">
-              Seu tempo merece <span className="text-saffron">atenção.</span>
+        <section
+          className="relative overflow-hidden px-6 py-16 md:py-24"
+          style={{
+            background:
+              "radial-gradient(circle at 12% 35%, color-mix(in oklab, var(--lavender) 32%, transparent), transparent 45%), radial-gradient(circle at 88% 30%, color-mix(in oklab, var(--saffron) 22%, transparent), transparent 45%), var(--card)",
+          }}
+        >
+          <div className="mx-auto flex max-w-5xl flex-col items-center text-center">
+            <div className="inline-flex items-center gap-2.5 rounded-full border border-mauve/25 bg-lavender/25 px-4 py-1.5 font-mono text-[11px] uppercase tracking-[0.18em] text-plum">
+              <span className="h-px w-4 bg-mauve/60" aria-hidden="true" />
+              Plataforma de gestão de agendamentos
+            </div>
+
+            <h1 className="mt-7 font-display text-6xl leading-[0.98] tracking-tight text-foreground sm:text-7xl md:text-8xl">
+              Sua agenda organizada.
+              <br />
+              Seu negócio em <span className="italic text-mauve">movimento.</span>
             </h1>
-            <p className="mt-6 max-w-md text-base leading-relaxed text-muted-foreground sm:text-lg">
-              Organize sua rotina, gerencie sua equipe e ofereça a melhor experiência para seus clientes.
+
+            <p className="mt-6 max-w-2xl text-base leading-relaxed text-muted-foreground sm:text-lg">
+              Centralize horários, clientes, serviços e equipe em uma agenda online simples de usar — e tenha clareza sobre cada atendimento do seu dia.
             </p>
-            <div className="mt-9 flex flex-wrap items-center gap-5">
+
+            <div className="mt-10 grid w-full max-w-4xl gap-4 text-left md:grid-cols-3">
+              <div className="flex items-center justify-between rounded-xl bg-mauve p-5 text-mauve-foreground shadow-sm">
+                <div className="flex items-center gap-4">
+                  <div className="border-r border-mauve-foreground/25 pr-4 text-center">
+                    <p className="font-mono text-[10px] uppercase tracking-widest opacity-80">Hoje</p>
+                    <p className="font-display text-4xl leading-none">25</p>
+                  </div>
+                  <div>
+                    <p className="font-display text-xl leading-tight">Terça-feira</p>
+                    <p className="text-xs opacity-75">Novembro de 2026</p>
+                  </div>
+                </div>
+                <span className="rounded-full bg-saffron px-2.5 py-1 font-mono text-[11px] font-medium text-saffron-foreground">
+                  8 horários
+                </span>
+              </div>
+
+              <div className="rounded-xl border border-border bg-card p-5 shadow-xs">
+                <p className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
+                  Próximo atendimento
+                </p>
+                <div className="mt-3 flex items-center gap-3.5">
+                  <span className="font-mono text-lg font-medium text-foreground">09:00</span>
+                  <span className="h-9 w-0.5 rounded-full bg-terracotta" aria-hidden="true" />
+                  <div>
+                    <p className="text-sm font-semibold text-foreground">Marina Costa</p>
+                    <p className="text-xs text-muted-foreground">Consultoria · 45 min</p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between rounded-xl border border-border bg-card p-5 shadow-xs">
+                <div>
+                  <p className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
+                    Esta semana
+                  </p>
+                  <p className="mt-2 font-display text-2xl text-foreground">30 agendamentos</p>
+                </div>
+                <div className="flex items-end gap-1.5 border-b border-border pb-1" aria-hidden="true">
+                  <span className="h-5 w-2 rounded-t bg-lavender" />
+                  <span className="h-9 w-2 rounded-t bg-lavender" />
+                  <span className="h-6 w-2 rounded-t bg-lavender" />
+                  <span className="h-12 w-2 rounded-t bg-mauve" />
+                  <span className="h-8 w-2 rounded-t bg-lavender" />
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-7 flex flex-wrap items-center justify-center gap-6 text-xs text-muted-foreground">
+              <span className="inline-flex items-center gap-2">
+                <span className="size-2 rounded-full bg-saffron" aria-hidden="true" />
+                Agenda online
+              </span>
+              <span className="inline-flex items-center gap-2">
+                <span className="size-2 rounded-full bg-saffron" aria-hidden="true" />
+                Lembretes automáticos
+              </span>
+              <span className="inline-flex items-center gap-2">
+                <span className="size-2 rounded-full bg-saffron" aria-hidden="true" />
+                Gestão de clientes
+              </span>
+            </div>
+
+            <div className="mt-9 flex flex-wrap items-center justify-center gap-6">
               <Link
                 to={isSignedIn ? "/dashboard" : "/auth"}
-                className="inline-flex items-center rounded-lg bg-plum px-6 py-3 text-sm font-medium text-plum-foreground transition-opacity hover:opacity-90"
+                className="inline-flex items-center gap-2.5 rounded-lg bg-terracotta px-7 py-3.5 text-sm font-medium text-terracotta-foreground shadow-xs transition-opacity hover:opacity-90"
               >
-                {isSignedIn ? "Abrir meu painel" : "Começar agora"}
+                {isSignedIn ? "Abrir minha agenda" : "Organizar minha agenda"}
+                <ArrowRight className="size-4" />
               </Link>
               <a
                 href="#recursos"
-                className="inline-flex items-center gap-2 text-sm font-medium text-plum transition-opacity hover:opacity-75"
+                className="inline-flex items-center gap-2 border-b border-foreground/30 pb-1 text-sm font-medium text-foreground transition-opacity hover:opacity-75"
               >
-                Ver recursos
-                <ArrowRight className="size-4" />
+                Conhecer a plataforma
+                <ArrowDown className="size-3.5" />
               </a>
-            </div>
-          </div>
-
-          <div className="relative md:col-span-6">
-            <div className="relative mx-auto aspect-square max-w-md">
-              <div
-                aria-hidden="true"
-                className="absolute -right-4 top-6 h-44 w-44 rounded-tr-[5rem] bg-lavender"
-              />
-              <div
-                aria-hidden="true"
-                className="absolute -right-8 top-44 h-28 w-14 rounded-r-full bg-saffron"
-              />
-              <div className="relative z-10 h-full w-full overflow-hidden rounded-tl-[8rem] rounded-br-[2rem] border border-border bg-card shadow-sm">
-                <img
-                  src={heroStudio}
-                  alt="Empreendedora organizando agendamentos de clientes em tablet e agenda"
-                  width={1024}
-                  height={1024}
-                  className="h-full w-full object-cover"
-                />
-              </div>
-              <div className="absolute -bottom-4 left-4 z-20 flex items-center gap-3 rounded-xl border border-border bg-card px-4 py-3 shadow-sm">
-                <Clock className="size-4 text-saffron" />
-                <div>
-                  <p className="font-mono text-xs font-medium text-plum">09:00 — 09:50</p>
-                  <p className="text-xs text-muted-foreground">Agenda confirmada</p>
-                </div>
-              </div>
             </div>
           </div>
         </section>
