@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { ArrowRight, Eye, EyeOff } from "lucide-react";
 import { toast } from "sonner";
-import { LovableMark } from "@lovable.dev/cloud-auth-js/react";
 import { AgendlyLogo } from "@/components/AgendlyLogo";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -94,7 +93,7 @@ function AuthPage() {
     }
   }
 
-  async function handleOAuth(provider: "google" | "lovable") {
+  async function handleOAuth(provider: "google") {
     const result = await lovable.auth.signInWithOAuth(provider, {
       redirect_uri: window.location.origin,
     });
@@ -316,15 +315,6 @@ function AuthPage() {
                       <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z" />
                     </svg>
                     Continuar com Google
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    className="h-10 w-full justify-center gap-2.5"
-                    onClick={() => handleOAuth("lovable")}
-                  >
-                    <LovableMark className="size-[18px]" />
-                    Continuar com Lovable
                   </Button>
                 </div>
               )}
