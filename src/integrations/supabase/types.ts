@@ -17,10 +17,13 @@ export type Database = {
       appointments: {
         Row: {
           appointment_date: string
+          business_id: string | null
           client_id: string
           created_at: string
+          customer_user_id: string | null
           description: string
           end_time: string
+          hold_expires_at: string | null
           id: string
           service_id: string | null
           staff_id: string | null
@@ -29,12 +32,16 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           appointment_date: string
+          business_id?: string | null
           client_id: string
           created_at?: string
+          customer_user_id?: string | null
           description?: string
           end_time: string
+          hold_expires_at?: string | null
           id?: string
           service_id?: string | null
           staff_id?: string | null
@@ -45,10 +52,13 @@ export type Database = {
         }
         Update: {
           appointment_date?: string
+          business_id?: string | null
           client_id?: string
           created_at?: string
+          customer_user_id?: string | null
           description?: string
           end_time?: string
+          hold_expires_at?: string | null
           id?: string
           service_id?: string | null
           staff_id?: string | null
@@ -58,6 +68,13 @@ export type Database = {
           user_id?: string
         }
         Relationships: [
+          {
+            foreignKeyName: "appointments_business_id_fkey"
+            columns: ["business_id"]
+            isOneToOne: false
+            referencedRelation: "businesses"
+            referencedColumns: ["id"]
+          },
           {
             foreignKeyName: "appointments_client_id_fkey"
             columns: ["client_id"]
@@ -81,37 +98,227 @@ export type Database = {
           },
         ]
       }
+      availability_requests: {
+        Row: {
+          business_id: string
+          created_at: string
+          end_date: string
+          expires_at: string
+          id: string
+          reason: string
+          request_type: string
+          requester_user_id: string
+          reviewed_at: string | null
+          reviewed_by: string | null
+          staff_id: string
+          start_date: string
+          status: string
+        }
+        ComputedFields: never
+        Insert: {
+          business_id: string
+          created_at?: string
+          end_date: string
+          expires_at?: string
+          id?: string
+          reason?: string
+          request_type?: string
+          requester_user_id: string
+          reviewed_at?: string | null
+          reviewed_by?: string | null
+          staff_id: string
+          start_date: string
+          status?: string
+        }
+        Update: {
+          business_id?: string
+          created_at?: string
+          end_date?: string
+          expires_at?: string
+          id?: string
+          reason?: string
+          request_type?: string
+          requester_user_id?: string
+          reviewed_at?: string | null
+          reviewed_by?: string | null
+          staff_id?: string
+          start_date?: string
+          status?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "availability_requests_business_id_fkey"
+            columns: ["business_id"]
+            isOneToOne: false
+            referencedRelation: "businesses"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "availability_requests_staff_id_fkey"
+            columns: ["staff_id"]
+            isOneToOne: false
+            referencedRelation: "staff_members"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      business_holidays: {
+        Row: {
+          business_id: string
+          created_at: string
+          holiday_date: string
+          id: string
+          is_open: boolean
+          scope: string
+          title: string
+        }
+        ComputedFields: never
+        Insert: {
+          business_id: string
+          created_at?: string
+          holiday_date: string
+          id?: string
+          is_open?: boolean
+          scope?: string
+          title: string
+        }
+        Update: {
+          business_id?: string
+          created_at?: string
+          holiday_date?: string
+          id?: string
+          is_open?: boolean
+          scope?: string
+          title?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "business_holidays_business_id_fkey"
+            columns: ["business_id"]
+            isOneToOne: false
+            referencedRelation: "businesses"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      business_members: {
+        Row: {
+          avatar_url: string
+          business_id: string
+          created_at: string
+          custom_role_id: string | null
+          email: string
+          full_name: string
+          id: string
+          member_role: string
+          phone: string
+          status: string
+          updated_at: string
+          user_id: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          avatar_url?: string
+          business_id: string
+          created_at?: string
+          custom_role_id?: string | null
+          email?: string
+          full_name?: string
+          id?: string
+          member_role?: string
+          phone?: string
+          status?: string
+          updated_at?: string
+          user_id?: string | null
+        }
+        Update: {
+          avatar_url?: string
+          business_id?: string
+          created_at?: string
+          custom_role_id?: string | null
+          email?: string
+          full_name?: string
+          id?: string
+          member_role?: string
+          phone?: string
+          status?: string
+          updated_at?: string
+          user_id?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "business_members_business_id_fkey"
+            columns: ["business_id"]
+            isOneToOne: false
+            referencedRelation: "businesses"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "business_members_custom_role_id_fkey"
+            columns: ["custom_role_id"]
+            isOneToOne: false
+            referencedRelation: "custom_roles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "business_members_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       businesses: {
         Row: {
+          access_code: string | null
           address: string
+          buffer_minutes: number
+          cancellation_hours: number
+          category: string
           created_at: string
           description: string
           id: string
           name: string
           opening_hours: string
           phone: string
+          require_staff_approval: boolean
+          slug: string | null
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
+          access_code?: string | null
           address?: string
+          buffer_minutes?: number
+          cancellation_hours?: number
+          category?: string
           created_at?: string
           description?: string
           id?: string
           name?: string
           opening_hours?: string
           phone?: string
+          require_staff_approval?: boolean
+          slug?: string | null
           updated_at?: string
           user_id: string
         }
         Update: {
+          access_code?: string | null
           address?: string
+          buffer_minutes?: number
+          cancellation_hours?: number
+          category?: string
           created_at?: string
           description?: string
           id?: string
           name?: string
           opening_hours?: string
           phone?: string
+          require_staff_approval?: boolean
+          slug?: string | null
           updated_at?: string
           user_id?: string
         }
@@ -127,6 +334,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -147,6 +355,79 @@ export type Database = {
         }
         Relationships: []
       }
+      custom_roles: {
+        Row: {
+          business_id: string
+          created_at: string
+          description: string
+          id: string
+          is_system: boolean
+          name: string
+          permissions: NonNullable<Json>
+        }
+        ComputedFields: never
+        Insert: {
+          business_id: string
+          created_at?: string
+          description?: string
+          id?: string
+          is_system?: boolean
+          name: string
+          permissions?: NonNullable<Json>
+        }
+        Update: {
+          business_id?: string
+          created_at?: string
+          description?: string
+          id?: string
+          is_system?: boolean
+          name?: string
+          permissions?: NonNullable<Json>
+        }
+        Relationships: [
+          {
+            foreignKeyName: "custom_roles_business_id_fkey"
+            columns: ["business_id"]
+            isOneToOne: false
+            referencedRelation: "businesses"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      profiles: {
+        Row: {
+          account_type: string
+          avatar_url: string
+          created_at: string
+          email: string
+          full_name: string
+          id: string
+          phone: string
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          account_type?: string
+          avatar_url?: string
+          created_at?: string
+          email?: string
+          full_name?: string
+          id: string
+          phone?: string
+          updated_at?: string
+        }
+        Update: {
+          account_type?: string
+          avatar_url?: string
+          created_at?: string
+          email?: string
+          full_name?: string
+          id?: string
+          phone?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
       services: {
         Row: {
           created_at: string
@@ -157,6 +438,7 @@ export type Database = {
           price: number
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           description?: string
@@ -179,30 +461,163 @@ export type Database = {
       }
       staff_members: {
         Row: {
+          avatar_url: string
+          business_id: string | null
           created_at: string
+          email: string
           id: string
           is_available: boolean
+          member_id: string | null
           name: string
+          phone: string
           role: string
+          status: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
+          avatar_url?: string
+          business_id?: string | null
           created_at?: string
+          email?: string
           id?: string
           is_available?: boolean
+          member_id?: string | null
           name: string
+          phone?: string
           role?: string
+          status?: string
           user_id: string
         }
         Update: {
+          avatar_url?: string
+          business_id?: string | null
           created_at?: string
+          email?: string
           id?: string
           is_available?: boolean
+          member_id?: string | null
           name?: string
+          phone?: string
           role?: string
+          status?: string
           user_id?: string
         }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "staff_members_business_id_fkey"
+            columns: ["business_id"]
+            isOneToOne: false
+            referencedRelation: "businesses"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "staff_members_member_id_fkey"
+            columns: ["member_id"]
+            isOneToOne: false
+            referencedRelation: "business_members"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      staff_schedules: {
+        Row: {
+          breaks: NonNullable<Json>
+          business_id: string
+          created_at: string
+          day_of_week: number
+          end_time: string
+          id: string
+          is_working: boolean
+          staff_id: string
+          start_time: string
+        }
+        ComputedFields: never
+        Insert: {
+          breaks?: NonNullable<Json>
+          business_id: string
+          created_at?: string
+          day_of_week: number
+          end_time?: string
+          id?: string
+          is_working?: boolean
+          staff_id: string
+          start_time?: string
+        }
+        Update: {
+          breaks?: NonNullable<Json>
+          business_id?: string
+          created_at?: string
+          day_of_week?: number
+          end_time?: string
+          id?: string
+          is_working?: boolean
+          staff_id?: string
+          start_time?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "staff_schedules_business_id_fkey"
+            columns: ["business_id"]
+            isOneToOne: false
+            referencedRelation: "businesses"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "staff_schedules_staff_id_fkey"
+            columns: ["staff_id"]
+            isOneToOne: false
+            referencedRelation: "staff_members"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      staff_services: {
+        Row: {
+          business_id: string
+          created_at: string
+          id: string
+          service_id: string
+          staff_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          business_id: string
+          created_at?: string
+          id?: string
+          service_id: string
+          staff_id: string
+        }
+        Update: {
+          business_id?: string
+          created_at?: string
+          id?: string
+          service_id?: string
+          staff_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "staff_services_business_id_fkey"
+            columns: ["business_id"]
+            isOneToOne: false
+            referencedRelation: "businesses"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "staff_services_service_id_fkey"
+            columns: ["service_id"]
+            isOneToOne: false
+            referencedRelation: "services"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "staff_services_staff_id_fkey"
+            columns: ["staff_id"]
+            isOneToOne: false
+            referencedRelation: "staff_members"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       tasks: {
         Row: {
@@ -216,6 +631,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           description?: string
@@ -252,6 +668,7 @@ export type Database = {
           title: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           block_date: string
           block_type: string
@@ -289,7 +706,30 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
-      [_ in never]: never
+      generate_business_code: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      has_business_permission: {
+        Args: { _business_id: string; _perm: string; _user_id: string }
+        Returns: boolean
+      }
+      is_business_member: {
+        Args: { _business_id: string; _user_id: string }
+        Returns: boolean
+      }
+      is_business_owner: {
+        Args: { _business_id: string; _user_id: string }
+        Returns: boolean
+      }
+      validate_business_access_code: {
+        Args: { _code: string }
+        Returns: {
+          business_id: string
+          business_name: string
+          require_staff_approval: boolean
+        }[]
+      }
     }
     Enums: {
       [_ in never]: never

@@ -9,6 +9,7 @@ import {
   Menu,
   Scissors,
   Settings,
+  UserCog,
   Users,
   X,
 } from "lucide-react";
@@ -31,6 +32,7 @@ const NAV_ITEMS = [
   { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
   { to: "/agenda", label: "Agenda", icon: CalendarDays },
   { to: "/clientes", label: "Clientes", icon: Users },
+  { to: "/funcionarios", label: "Funcionários", icon: UserCog },
   { to: "/servicos", label: "Serviços", icon: Scissors },
   { to: "/tarefas", label: "Tarefas", icon: CheckSquare },
   { to: "/configuracoes", label: "Configurações", icon: Settings },

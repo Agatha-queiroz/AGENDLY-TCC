@@ -8,6 +8,13 @@
       "when": 1795538366020,
       "tag": "0000_create_agendly_schema",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1796143808619,
+      "tag": "0001_multi_role_ecosystem_stage2",
+      "breakpoints": true
     }
   ]
 }
