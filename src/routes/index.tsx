@@ -1,7 +1,13 @@
 import { useEffect, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { ArrowDown, ArrowRight, Bell, BarChart3, CalendarDays, Users, CheckCircle2 } from "lucide-react";
+import { ArrowDown, ArrowRight, Bell, BarChart3, CalendarDays, Users } from "lucide-react";
 import { AgendlyLogo } from "@/components/AgendlyLogo";
+import {
+  AgendaHojePreview,
+  EquipePreview,
+  HistoricoPreview,
+  RotinaPreview,
+} from "@/components/landing/FeaturePreviews";
 import { supabase } from "@/integrations/supabase/client";
 
 export const Route = createFileRoute("/")({
@@ -47,22 +53,30 @@ const HIGHLIGHTS = [
   },
 ];
 
-const CAPABILITIES = [
+const FEATURES = [
   {
-    title: "Painel do dia em um olhar",
-    description: "Resumo de agendamentos, atendimentos concluídos, pendências e próximas entregas logo ao entrar.",
+    title: "Agenda inteligente",
+    description:
+      "Organize horários, bloqueios e encaixes em uma visualização clara e flexível — dia, semana ou mês.",
+    Preview: AgendaHojePreview,
   },
   {
-    title: "Clientes e histórico detalhado",
-    description: "Busque por nome ou telefone, registre observações e consulte agendamentos futuros e anteriores.",
+    title: "Sua equipe organizada",
+    description:
+      "Veja a disponibilidade de cada profissional, folgas, intervalos e feriados em tempo real.",
+    Preview: EquipePreview,
   },
   {
-    title: "Catálogo de serviços e preços",
-    description: "Cadastre cada serviço com descrição, duração e valor para agilizar novos agendamentos.",
+    title: "Rotina sob controle",
+    description:
+      "Acompanhe compromissos confirmados, em andamento e concluídos, com as tarefas do dia sempre à vista.",
+    Preview: RotinaPreview,
   },
   {
-    title: "Tarefas e entregas da equipe",
-    description: "Defina prazos, prioridades e acompanhe o andamento de cada atividade interna.",
+    title: "Histórico completo",
+    description:
+      "Busque clientes por nome ou telefone e consulte atendimentos futuros e anteriores em um só lugar.",
+    Preview: HistoricoPreview,
   },
 ];
 
@@ -246,13 +260,34 @@ function Index() {
             </p>
           </div>
 
-          <div className="mt-12 grid gap-6 sm:grid-cols-2">
-            {CAPABILITIES.map((cap) => (
-              <div key={cap.title} className="rounded-xl border border-border bg-card p-6">
-                <CheckCircle2 className="size-5 text-saffron" />
-                <h3 className="mt-4 text-lg font-semibold text-plum">{cap.title}</h3>
-                <p className="mt-2 text-sm leading-relaxed text-muted-foreground">{cap.description}</p>
-              </div>
+          <div className="mt-16 space-y-16 lg:space-y-24">
+            {FEATURES.map((feature, index) => (
+              <article
+                key={feature.title}
+                className="grid items-center gap-10 lg:grid-cols-2 lg:gap-16"
+              >
+                <div className={index % 2 === 1 ? "lg:order-2" : undefined}>
+                  <p className="font-mono text-xs uppercase tracking-[0.22em] text-mauve">
+                    {String(index + 1).padStart(2, "0")}
+                  </p>
+                  <h3 className="mt-3 font-display text-4xl text-plum sm:text-5xl">
+                    {feature.title}
+                  </h3>
+                  <p className="mt-4 max-w-md text-base leading-relaxed text-muted-foreground">
+                    {feature.description}
+                  </p>
+                  <Link
+                    to={isSignedIn ? "/dashboard" : "/auth"}
+                    className="mt-6 inline-flex items-center gap-2 text-sm font-medium text-mauve transition-opacity hover:opacity-75"
+                  >
+                    Ver em ação
+                    <ArrowRight className="size-4" />
+                  </Link>
+                </div>
+                <div className={index % 2 === 1 ? "lg:order-1" : undefined}>
+                  <feature.Preview />
+                </div>
+              </article>
             ))}
           </div>
         </section>
