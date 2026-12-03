@@ -608,19 +608,12 @@ ALTER TABLE public.staff_members ALTER COLUMN business_id SET NOT NULL;
 Os 3 órfãos (1 agendamento, 1 cliente, 1 serviço) continuam preservados e sem alteração até sua decisão. Enquanto existirem, M4 aborta sozinha.
 
 ## 5. Frontend alterado
-- `src/routes/auth.tsx`:
-  - Remove os INSERTs em `business_members` e a validação anônima do código.
-  - O cadastro só cria a conta; o código digitado fica guardado no navegador apenas como conveniência.
-- `src/routes/_authenticated/route.tsx`:
-  - No primeiro acesso com código pendente, chama `claim_staff_invite`.
-  - Mensagens distintas para: `ativo`, `aguardando_aprovacao`, `sem_convite` (botão "Solicitar entrada"), `codigo_invalido`, `bloqueado_temporariamente`, `email_nao_confirmado` e `acesso_encerrado`.
-- `src/lib/permissions.ts`: inclui `view_all_agenda`; `ensureOwnerBusiness` passa a chamar `create_owner_business`.
-- `src/routes/_authenticated/funcionarios.tsx`:
-  - Convidar, editar, aprovar/recusar e remover passam a usar as RPCs.
-  - Nova lista de pedidos pendentes.
-  - Equipe carregada por `team_directory`.
-- `clientes.tsx`, `servicos.tsx`, `agenda.tsx`, `dashboard.tsx`, `configuracoes.tsx`: enviam e filtram `business_id` explicitamente. A agenda usa `agenda_client_names`.
-- `src/test/`: testes da matriz de permissões (`parsePermissions`, `view_all_agenda`).
+- `auth.tsx`: sem INSERT em business_members nem validação anônima de código; cadastro só cria a conta.
+- `_authenticated/route.tsx`: chama `claim_staff_invite` no primeiro acesso e mostra uma mensagem por status (ativo, aguardando aprovação, sem convite → "Solicitar entrada", código inválido, bloqueado, e-mail não confirmado, acesso encerrado).
+- `lib/permissions.ts`: `view_all_agenda`; `ensureOwnerBusiness` → `create_owner_business`.
+- `funcionarios.tsx`: convidar/editar/aprovar/recusar/remover via RPC, lista de pedidos, equipe via `team_directory`.
+- `clientes`, `servicos`, `agenda`, `dashboard`, `configuracoes`: enviam e filtram `business_id`; agenda usa `agenda_client_names`.
+- `src/test/`: testes da matriz de permissões.
 
 ## 6. Testes de aceitação
 Os testes rodam em SQL, com `SET LOCAL role authenticated` e `request.jwt.claims` dentro de transações finalizadas com ROLLBACK, e no navegador. Personas: Owner A, Gerente A, Recepcionista A, Profissional P1 e Profissional P2 (empresa A), funcionário pendente A, solicitante A e Owner B (empresa B).
