@@ -470,7 +470,7 @@ GRANT UPDATE (name, role, is_available, phone, avatar_url) ON public.staff_membe
 
 -- 7. appointments
 CREATE POLICY apt_select ON public.appointments FOR SELECT TO authenticated
- USING ( public.my_has_perm(business_id,'view_all_agenda')
+  USING ( public.my_has_perm(business_id,'view_all_agenda')
        OR (public.my_has_perm(business_id,'view_agenda') AND staff_id IS NOT NULL
            AND staff_id = public.my_staff_id(business_id)) );
 CREATE POLICY apt_insert ON public.appointments FOR INSERT TO authenticated
