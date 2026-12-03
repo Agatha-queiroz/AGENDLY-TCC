@@ -1,3 +1,123 @@
+# Auditoria técnica final da versão 7 (somente leitura)
+
+Nenhum arquivo do projeto, dado, tabela, política, função ou privilégio foi alterado. Todas as consultas foram de leitura, feitas com o usuário somente leitura do banco (`supabase_read_only_user`). A versão 7 do plano continua abaixo desta auditoria, sem alterações.
+
+## A. Diagnóstico geral
+**Pronta após correções.** A estrutura está correta: as regras de acesso por empresa, as RPCs, a conta do funcionário e a preservação dos órfãos se sustentam. Mas há problemas de **ordem de aplicação** e **dependências do frontend atual** que quebrariam o app entre M1/M2 e F, além de uma suposição sobre privilégios padrão que não se confirma no banco real.
+
+## B. Problemas críticos
+1. **M2 quebra o frontend atual antes de F.** M2 revoga EXECUTE de `generate_business_code` e `validate_business_access_code`, mas o código atual os chama: `auth.tsx:116,166,238`, `funcionarios.tsx:163` e `permissions.ts:121,137`. O cadastro de Owner, o cadastro de funcionário e a geração de código parariam até F. **Correção:** mover essas duas revogações para M3a.
+2. **O trigger `custom_roles_guard` em M2 quebra a tela de cargos até F.** O frontend envia 8 permissões (`parsePermissions` descarta `view_all_agenda`) e o trigger exige 9. **Correção:** criar o trigger em M3, depois de F.
+3. **A CHECK de status em M1 conflita com o frontend atual.** `funcionarios.tsx:263` grava `status='inativo'` em `business_members`, e esse valor não está entre os previstos. **Correção:** criar as CHECKs de `business_members` e `staff_members` (incluindo `business_members_account_chk`) em M3, e não em M1. Também é preciso definir o que acontece com "inativo" (ver item I.2).
+4. **Faltava uma RPC para trocar o código de acesso.** `funcionarios.tsx:163-167` gera o código por RPC e grava com UPDATE direto em `businesses.access_code`, coluna que M3 deixa de liberar. **Correção:** criar a RPC `regenerate_access_code(_biz)` em M2, só para o Owner, gerando o código dentro da função.
+5. **`configuracoes.tsx:83` usa `upsert` em `businesses`.** O upsert exige privilégio de INSERT, que M3 revoga, então salvar os dados da empresa falharia. **Correção em F:** trocar por `update().eq('id', businessId)` com as colunas liberadas.
+6. **Os privilégios padrão do banco anulam o `ALTER DEFAULT PRIVILEGES` do plano.** O banco tem defaults globais para `postgres` e `supabase_admin` que concedem EXECUTE (funções) e `arwdDxtm` (tabelas) diretamente a `anon` e `authenticated`. Um REVOKE limitado ao schema não remove defaults globais. Ou seja, toda função e tabela nova nasce acessível a `anon`. **Correção:** retirar essa linha, que não tem efeito, e manter a revogação explícita para cada objeto criado. Essa revogação já existe para as funções; para `access_code_attempts`, o REVOKE explícito já está no plano. A pós-checagem via `aclexplode` detecta qualquer esquecimento.
+7. **Os testes que exigem e-mail confirmado e profissionais reais não podem ser feitos só com SQL.** Não existe nenhuma conta de funcionário (os 4 profissionais estão sem conta). Os testes de convite (T-INV-*), concorrência (T-INV-4, T-SEC-4/5), agenda por profissional (T-AG-3/4/6) e pedidos de folga dependem de contas de teste confirmadas, e o plano proíbe mexer em `auth.users`. Hoje existe um único banco, compartilhado pela pré-visualização e pela versão publicada. **Correção:** usar contas de teste reais (ver I.3). Os testes SQL podem simular identidades com `request.jwt.claims` usando contas existentes.
+
+## C. Problemas importantes
+1. **Comparação de `search_path`:** `LIKE 'search_path=public%'` aceitaria `public, outro_schema`. **Correção:** comparar com exatidão contra `{'search_path=public, pg_temp','search_path=public'}`. O segundo valor fica só para as 6 funções antigas.
+2. **Empresa sem vínculo de Owner:** a empresa `2b7df131…` não tem linha `owner` em `business_members` (as outras duas têm). O acesso funciona por `businesses.user_id`, mas o Owner não aparece na equipe. **Proposta (decisão I.1):** M1 insere o vínculo `owner` a partir de `businesses.user_id` e `profiles`, de forma determinística.
+3. **Os órfãos pertencem a uma conta existente sem empresa:** o agendamento órfão referencia o cliente e o serviço órfãos (os três são coerentes entre si), e o dono deles é uma conta que existe mas não tem empresa. Isso não muda o plano (os três ficam preservados), mas serve de base para a sua decisão.
+4. **`SET LOCAL ROLE authenticated` na pós-checagem funcional:** confirmei que `postgres` é membro de `authenticated`. Não consegui confirmar qual papel a ferramenta de migração usa. **Correção:** o primeiro comando de M3 confirma `pg_has_role(current_user,'authenticated','MEMBER')` e `pg_has_role(current_user,'anon','MEMBER')` e aborta com mensagem clara se o papel não for membro, em vez de falhar no meio do bloco.
+5. **Pedidos de folga sem tela:** não existe interface que use `availability_requests` (só aparecem nos tipos gerados). As RPCs ficam, mas a tela sai do escopo de F, com testes só em SQL.
+6. **`require_staff_approval`:** `funcionarios.tsx:183` grava esse campo direto. Pela política mantida, só o Owner consegue; um Gerente receberia 0 linhas. Ver decisão I.5.
+7. **Escopo da checagem de privilégios:** não existem tabelas particionadas, sequências, views ou ACL por coluna em `public` (verificado). Mesmo assim, a pós-checagem passa a cobrir `relkind IN ('r','p','v','m','S')` para valer também no futuro.
+8. **Checagem de WITH CHECK** com condição redundante (`AND r.cmd='INSERT'`): simplificar para exigir WITH CHECK em INSERT e, em UPDATE/ALL, aceitar USING como fallback, documentando esse comportamento.
+
+## D. Pontos já corretos (com evidência)
+- `has_any_column_privilege(role, tabela, 'SELECT,INSERT')` com lista separada por vírgulas **é válido** (executado: `true`).
+- `has_table_privilege('public', …)` e `has_function_privilege('public', …)` são aceitos no PostgreSQL 17.12 (executados).
+- `anon` e `authenticated` não herdam outros papéis (`pg_auth_members` vazio para eles), então `has_*_privilege` já reflete o acesso efetivo.
+- Não há cruzamento entre empresas hoje: 0 agendamentos com cliente, serviço ou profissional de outro dono, e 0 relações profissional-serviço cruzadas.
+- Todas as tabelas e funções pertencem a `postgres`, e os triggers SECURITY DEFINER executam como esse dono.
+- Preenchimento de `business_id` determinístico: `businesses.user_id` é UNIQUE e cada dono tem no máximo uma empresa.
+- Órfãos: o hash `to_jsonb - 'business_id'` não é afetado pelas novas colunas. A pós-checagem funcional não grava nada neles. M4 aborta pela existência dos 3 ids.
+- Repetição de migração: cada uma roda em transação única, e M0/M2.0/M3.0 detectam uma aplicação anterior e abortam. Não existe execução parcial.
+- Ordem S0 → M1 → M2 → F → M3a → M3 mantida, com as transferências de B.1–B.3.
+- Ações de exclusão hoje: `staff_schedules`, `staff_services`, `time_blocks`, `availability_requests`, `custom_roles`, `business_members` e `staff_members` apagam em cascata quando a empresa é excluída; `appointments.client_id` também é CASCADE. As novas chaves usam RESTRICT, como planejado.
+
+## E. Arquivos do frontend que mudam
+| Arquivo | Motivo |
+|---|---|
+| `src/routes/auth.tsx` | INSERT direto em `businesses`, `business_members` e `custom_roles` (123–146, 192); RPCs `generate_business_code`/`validate_business_access_code` (116, 166, 238); leitura do vínculo após o login (254) |
+| `src/lib/permissions.ts` | `ensureOwnerBusiness` (114–170) com INSERT/UPDATE direto → `create_owner_business`; 9 permissões; `parsePermissions` |
+| `src/routes/_authenticated/route.tsx` | claim no primeiro acesso, mensagens por status, bloqueio para conta sem vínculo ativo |
+| `src/routes/_authenticated/funcionarios.tsx` | escritas diretas em `business_members` (201, 225, 263) e `staff_members` (214, 239, 268, 324); leitura por `user_id` (121, 144); troca de código (163–167) → `regenerate_access_code`; cargos com 9 chaves (286–310) |
+| `src/routes/_authenticated/configuracoes.tsx` | upsert de `businesses` (83) → update; INSERT/DELETE de profissionais (96, 123) removidos; `is_available` (115) → `set_my_availability` para o próprio ou UPDATE para quem tem `manage_staff` |
+| `src/routes/_authenticated/agenda.tsx` | INSERT sem `business_id` (193, 233); leituras sem filtro de empresa (118–161); `clients(name, phone)` embutido (147) → `agenda_client_names` |
+| `src/routes/_authenticated/clientes.tsx` | INSERT sem `business_id` (81); leituras sem filtro (47, 59) |
+| `src/routes/_authenticated/servicos.tsx` | INSERT sem `business_id` (68); leitura sem filtro (45) |
+| `src/routes/_authenticated/dashboard.tsx` | `appointments` com `clients(name, phone)` (36–37) sem filtro de empresa |
+
+Não mudam: `tarefas.tsx` (tarefas pessoais por `user_id`, política mantida), `index.tsx` e `reset-password.tsx`. Nenhum arquivo duplicado foi encontrado.
+
+## F. Correções no SQL (não executadas)
+1. M2: remover `ALTER DEFAULT PRIVILEGES … REVOKE … FROM PUBLIC, anon` (sem efeito diante dos defaults globais) e manter o REVOKE explícito por objeto.
+2. M2 → M3a: mover `REVOKE … generate_business_code` e `REVOKE … validate_business_access_code`.
+3. M2 → M3: mover `CREATE TRIGGER custom_roles_guard` e as CHECKs de status/conta de `business_members` e `staff_members`.
+4. M2: nova RPC `regenerate_access_code(_biz uuid) RETURNS text`, que exige `my_is_owner(_biz)`, faz `UPDATE businesses SET access_code = generate_business_code()` e trata `unique_violation` com nova tentativa. Recebe grant para `authenticated`, entra em `_expf` e ganha os testes T-BIZ-4/5.
+5. Pós-checagens M2/M3: `search_path` em comparação exata; `relkind` ampliado; WITH CHECK simplificado.
+6. M3.0: checar se o papel da migração é membro de `authenticated` e `anon` antes da checagem funcional.
+7. M1 (se aprovado em I.1): `INSERT INTO business_members (business_id,user_id,member_role,email,full_name,status) SELECT b.id,b.user_id,'owner',COALESCE(p.email,''),COALESCE(p.full_name,''),'ativo' FROM businesses b JOIN profiles p ON p.id=b.user_id WHERE NOT EXISTS (owner)`. A pré-checagem espera exatamente 1 empresa sem owner.
+8. M3: mapear `status='inativo'` de `business_members` (criado pelo frontend antigo entre M1 e F) para o estado decidido em I.2, antes de criar a CHECK.
+
+## G. Sequência recomendada
+```text
+S0  snapshot (já feito em grande parte por leitura; refazer só os hashes e as políticas no dia)
+M1  estrutura aditiva + saneamento (sem CHECKs de status)
+M2  helpers, RPCs (+ regenerate_access_code), sem trigger de cargos, sem revogar as 2 funções usadas pelo frontend atual
+F   frontend completo, em uma única entrega
+V1  testes no navegador com as políticas ainda antigas
+M3a fecha escritas em business_members + revoga generate/validate
+M3  CHECKs, trigger de cargos, conta do funcionário, políticas, grants e pós-checagens
+V2  testes de aceitação (SQL + navegador com contas de teste)
+M4  fora do orçamento (bloqueada)
+```
+Em todas as etapas: transação única, então não existe execução parcial. Quem não passar na checagem é desfeito inteiro. Avance só com a pós-checagem verde e os testes da etapa aprovados.
+
+## H. Estimativa revisada de créditos
+São estimativas, não garantias; o consumo real ainda não foi observado.
+
+| Etapa | v7 | Revisada | Justificativa |
+|---|---:|---:|---|
+| S0 + M0 + M1 | 6–8 | 4–6 | grande parte do snapshot já foi levantada por leitura |
+| M2 | 17–22 | 14–18 | o SQL já está escrito; entra só a RPC de código e saem alguns itens |
+| Testes de RPC | 7–9 | 0 (unificados) | passam para V2, num único script SQL reaproveitável |
+| Frontend F | 15–21 | 12–16 | sem tela de folgas; 9 arquivos identificados com precisão |
+| M3a | 1–2 | 1 | só DROPs e REVOKEs |
+| M3 | 12–15 | 10–13 | absorve trigger e CHECKs, mas o SQL já está pronto |
+| Testes de aceitação | 14–18 | 10–14 | um script SQL automatizado com ROLLBACK + roteiro de navegador com contas de teste |
+| M4 | 1–2 | fora | bloqueada |
+| **Total** | **73–97** | **~51–68** | |
+
+Para economizar sem reduzir a segurança:
+- Fazer F inteiro numa entrega só.
+- Reaproveitar o mesmo script de testes em V1 e V2.
+- Fazer as verificações estruturais por consulta de leitura.
+- Deixar a tela de pedidos de folga para depois.
+- Não regerar o plano completo a cada rodada: aplicar só as correções.
+
+Principais causas de retrabalho: aplicar M2 antes de F com as revogações atuais (B.1–B.3), e não ter contas de teste prontas no início de V2.
+
+## I. Pendências que dependem da sua decisão
+1. Criar em M1 o vínculo `owner` que falta na empresa `2b7df131…` (recomendado) ou manter como está.
+2. O que significa "Inativo" na tela Funcionários: virar `removido` (sai da equipe e só volta por novo convite) ou criar um estado `suspenso` reversível pelo responsável.
+3. Contas de teste para V2: você cria 3 a 4 contas de e-mail de teste e confirma os e-mails (funcionários P1/P2, Gerente, solicitante), ou os testes de convite, concorrência e agenda por profissional ficam restritos ao que dá para simular em SQL.
+4. Owner com perfil de profissional próprio: continua proibido nesta etapa (como na v7)?
+5. `require_staff_approval` e os dados da empresa: só o Owner (como hoje) ou também quem tem `manage_settings`.
+6. Os 3 órfãos: continuam preservados, com M4 bloqueada (decisão mantida).
+
+## J. Critérios para liberar o Build
+- [ ] Correções F.1–F.6 aplicadas ao plano (e F.7/F.8 conforme I.1/I.2).
+- [ ] Decisões I.1–I.5 registradas.
+- [ ] Contas de teste disponíveis, ou aceite formal de testes reduzidos.
+- [ ] Hashes dos órfãos recalculados no dia e idênticos aos do plano.
+- [ ] Papel da ferramenta de migração confirmado como membro de `authenticated`/`anon` (verificado na M3.0).
+- [ ] App ainda não publicado, ou publicação já contendo F antes de M3a.
+- [ ] Sua autorização explícita para o Build.
+
+---
+
 # Etapa 1 — Segurança e vínculo de funcionários (versão 7)
 
 Somente planejamento. **Nenhum código ou banco foi alterado e nenhuma migração foi executada.** As únicas operações feitas foram consultas de leitura.
