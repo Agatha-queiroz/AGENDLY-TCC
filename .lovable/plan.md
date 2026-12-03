@@ -130,7 +130,7 @@ M4  BLOQUEADA (3 órfãos mantidos por decisão sua)
 | M2 | nada muda | `DROP TRIGGER custom_roles_guard`; `DROP FUNCTION` das funções novas; `DROP TABLE access_code_attempts`; `DROP CONSTRAINT` de availability_requests. Só permitido antes de M3 ou após R3 |
 | F | publicação não sobe → não aplicar M3a; o banco em M2 continua compatível com o frontend antigo | restaurar o código pelo histórico; não aplicar M3a |
 | M3a | nada muda | R3a: `CREATE POLICY bm_insert_admin ON business_members FOR INSERT TO authenticated WITH CHECK (public.my_has_perm(business_id,'manage_staff'))` + `GRANT INSERT`; **nunca** restaura a política original com auto-inclusão |
-| M3 | pós-checagem aborta → nada muda | R3: recria apenas as políticas legadas de dono para appointments, clients, services, time_blocks e as da Etapa 2 a partir do snapshot; para staff_members recria a variante segura `EXISTS (SELECT 1 FROM businesses b WHERE b.id = business_id AND b.user_id = auth.uid())` (a original `auth.uid() = user_id` passaria a valer para funcionários); não recria nenhuma política de escrita em business_members |
+| M3 | pós-checagem aborta → nada muda | R3: recria apenas as políticas legadas de dono para appointments, clients, services, time_blocks e as da Etapa 2 a partir do snapshot; para staff_members recria a variante segura `EXISTS (SELECT 1 FROM businesses b WHERE b.id = business_id AND b.user_id = auth.uid())` (a original `auth.uid() = user_id` passaria a valer para funcionários); não recria nenhuma política de escrita em business_members; grants de `authenticated` voltam pelo snapshot, mas **nenhum** grant volta para PUBLIC/anon nem UPDATE de `businesses.id/user_id/access_code` |
 | M4 | aborta enquanto existirem órfãos | `DROP NOT NULL` |
 
 ## 7. SQL
@@ -1149,6 +1149,7 @@ DO $$ DECLARE r record; e text; t text; c record; fn text; BEGIN
     IF r.cmd IN ('INSERT','UPDATE','ALL') AND r.with_check IS NULL AND r.cmd='INSERT' THEN RAISE EXCEPTION 'M3: WITH CHECK ausente em %', r.policyname; END IF;
     -- somente funções permitidas nas expressões
     FOR fn IN SELECT (regexp_matches(e, '([a-z_][a-z0-9_\.]*)\(', 'g'))[1] LOOP
+      fn := regexp_replace(fn,'^public\.','');
       IF fn NOT IN (SELECT f FROM _allowfn) AND fn NOT IN ('EXISTS','exists','COALESCE','coalesce')
       THEN RAISE EXCEPTION 'M3: função % não permitida em %', fn, r.policyname; END IF;
     END LOOP;
