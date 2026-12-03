@@ -257,6 +257,11 @@ BEGIN
   RETURN v_biz;
 END $$;
 
+CREATE FUNCTION public.my_client_in_business(_client uuid,_biz uuid) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=public,pg_temp AS $$
+  SELECT public.my_is_member(_biz) AND EXISTS(SELECT 1 FROM public.clients WHERE id=_client AND business_id=_biz)
+$$;
+
 -- dados mínimos para a agenda (sem telefone/observações)
 CREATE FUNCTION public.agenda_client_names(_biz uuid) RETURNS TABLE(id uuid,name text)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=public,pg_temp AS $$
@@ -273,7 +278,7 @@ $$;
 -- grants individuais
 DO $$ DECLARE f text; BEGIN
   FOREACH f IN ARRAY ARRAY[
-   'my_is_member(uuid)','my_is_owner(uuid)','my_has_perm(uuid,text)','my_staff_id(uuid)',
+   'my_is_member(uuid)','my_is_owner(uuid)','my_has_perm(uuid,text)','my_staff_id(uuid)','my_client_in_business(uuid,uuid)',
    'invite_business_member(uuid,text,text,text,uuid)','claim_staff_invite(text)','request_business_join(text)',
    'review_business_member(uuid,boolean,uuid)','remove_business_member(uuid)',
    'create_owner_business(text,text,text)','agenda_client_names(uuid)','team_directory(uuid)']
@@ -333,11 +338,10 @@ CREATE POLICY apt_select ON public.appointments FOR SELECT TO authenticated
 CREATE POLICY apt_write ON public.appointments FOR ALL TO authenticated
   USING (public.my_has_perm(business_id,'edit_agenda'))
   WITH CHECK (public.my_has_perm(business_id,'edit_agenda')
-    AND EXISTS(SELECT 1 FROM public.clients c WHERE c.id=client_id AND c.business_id=appointments.business_id)
+    AND public.my_client_in_business(client_id,business_id)
     AND (service_id IS NULL OR EXISTS(SELECT 1 FROM public.services s WHERE s.id=service_id AND s.business_id=appointments.business_id))
     AND (staff_id IS NULL OR EXISTS(SELECT 1 FROM public.staff_members m WHERE m.id=staff_id AND m.business_id=appointments.business_id)));
--- o subselect em clients usa RLS do invocador; para quem tem edit_agenda sem manage_clients,
--- a checagem vai para a função my_client_in_business(_client,_biz) SECURITY DEFINER (incluída em M2).
+-- my_client_in_business evita depender da RLS de clients para quem tem edit_agenda sem manage_clients.
 
 -- time_blocks
 DROP POLICY "Users manage own time blocks" ON public.time_blocks;
