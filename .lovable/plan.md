@@ -3,7 +3,7 @@
 ## 1. Pré-requisitos verificados nesta revisão (somente leitura)
 - `business_members`: 0 duplicidades por (empresa, usuário). Há 1 duplicidade por (empresa, e-mail): membros `c3a06dde…` e `5eb0d81a…`, ambos `pendente`, sem conta.
 - `staff_members`: 0 duplicidades por `member_id`. Cada membro duplicado tem um registro operacional próprio (`83dfcc2d…` → c3a06dde, `d6d7c561…` → 5eb0d81a), ambos `pendente`.
-- `staff_members.user_id` é igual ao dono da empresa em 100% das linhas. Na prática, significa "conta que criou o registro", não "conta do funcionário".
+- `staff_members.user_id` = dono da empresa em 100% das linhas.
 - Cargos de sistema: Gerente e Recepcionista têm `view_agenda` e `edit_agenda`; Profissional tem só `view_agenda`. Não existe permissão que diferencie "agenda inteira" de "própria agenda".
 - Agendamentos sem profissional: 7.
 - Órfãos sem empresa identificável: 1 agendamento, 1 cliente, 1 serviço.
@@ -642,7 +642,7 @@ SQL com `SET LOCAL role authenticated` + `request.jwt.claims` e ROLLBACK, e no n
 | T-ISO-1 | Owner B lê ou altera dados de A (todas as tabelas) | 0 linhas / negado |
 | T-ISO-2 | Owner B chama RPCs com ids de A | `sem permissão` |
 | T-TX-1 | Erro forçado no meio de `review_business_member` / `create_owner_business` | nenhuma linha parcial |
-| T-MIG-1 | Pré e pós-checagens de M1/M3/M4 | abortam com dados divergentes (testado em transação com ROLLBACK) |
+| T-MIG-1 | Checagens de M1/M3/M4 | abortam com dados divergentes |
 
 Aceite: todos os testes passam, linter sem alertas novos, `bunx vitest run` verde, 0 duplicidades, 3 órfãos intactos.
 
