@@ -374,11 +374,11 @@ BEGIN
   VALUES (v_biz, v_uid, 'owner', COALESCE(v_email,''), COALESCE(v_full,''), 'ativo');
   INSERT INTO public.custom_roles(business_id,name,description,permissions,is_system) VALUES
    (v_biz,'Gerente','Acesso amplo à operação, equipe e relatórios.',
-    '{"view_agenda":true,"view_all_agenda":true,"edit_agenda":true,"manage_staff":true,"manage_clients":true,"manage_services":true,"view_reports":true,"manage_settings":false,"view_finances":true}',true),
+    '{"view_agenda":true,"view_all_agenda":true,"edit_agenda":true,"manage_staff":true,"manage_clients":true,"manage_services":true,"view_reports":true,"view_finances":true}',true),
    (v_biz,'Recepcionista','Gerencia agendamentos e cadastro de clientes.',
-    '{"view_agenda":true,"view_all_agenda":true,"edit_agenda":true,"manage_staff":false,"manage_clients":true,"manage_services":false,"view_reports":false,"manage_settings":false,"view_finances":false}',true),
+    '{"view_agenda":true,"view_all_agenda":true,"edit_agenda":true,"manage_clients":true}',true),
    (v_biz,'Profissional','Acompanha a própria agenda e conclui atendimentos.',
-    '{"view_agenda":true,"view_all_agenda":false,"edit_agenda":false,"manage_staff":false,"manage_clients":false,"manage_services":false,"view_reports":false,"manage_settings":false,"view_finances":false}',true);
+    '{"view_agenda":true}',true);  -- chave ausente = false
   RETURN v_biz;
 END $$;
 
@@ -677,10 +677,10 @@ Critérios de aceite:
 | **Total** | **~51–73** |
 
 ## 8. Riscos residuais
-- O nome da empresa é revelado a quem acerta um código válido. Esse risco é mitigado pelo limite de tentativas e pela exigência de e-mail confirmado.
-- Profissionais deixam de ver a agenda inteira: é uma mudança de comportamento visível.
-- `ON DELETE CASCADE` continua nas chaves antigas (por exemplo, appointments → clients e staff_* → businesses); a revisão delas fica para uma etapa futura.
-- A conferência de conflitos de horário fica fora desta etapa (Etapa 2).
+- Quem acerta um código válido vê o nome da empresa (mitigado por limite de tentativas e e-mail confirmado).
+- Profissionais passam a ver só a própria agenda.
+- Chaves antigas com CASCADE (ex.: appointments → clients) ficam para etapa futura.
+- Conflitos de horário: Etapa 2.
 
 ## 9. Dependem de decisão sua
 1. Dar `view_all_agenda` a todo cargo que já tenha `edit_agenda` (proposto), ou definir cargo a cargo.
