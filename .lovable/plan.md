@@ -150,7 +150,6 @@ GRANT ALL ON public.access_code_attempts TO service_role;   -- usuários não ac
 ALTER TABLE public.access_code_attempts ENABLE ROW LEVEL SECURITY;  -- sem políticas = bloqueado
 CREATE INDEX access_code_attempts_user_idx ON public.access_code_attempts(user_id, attempted_at DESC);
 
--- helpers: sempre auth.uid(), sem parâmetro de usuário
 CREATE FUNCTION public.my_is_owner(_biz uuid) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=public,pg_temp AS $$
   SELECT auth.uid() IS NOT NULL AND (
@@ -186,7 +185,6 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=public,pg_temp AS $$
      AND EXISTS (SELECT 1 FROM public.clients WHERE id=_client AND business_id=_biz)
 $$;
 
--- controle de tentativas (interno)
 CREATE FUNCTION public._check_code(_code text) RETURNS uuid
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,pg_temp AS $$
 DECLARE v_uid uuid := auth.uid(); v_biz uuid; v_fail15 int; v_fail24 int;
@@ -196,7 +194,7 @@ BEGIN
     INTO v_fail15, v_fail24
     FROM public.access_code_attempts WHERE user_id=v_uid AND NOT success;
   IF v_fail15 >= 5 OR v_fail24 >= 20 THEN RETURN '00000000-0000-0000-0000-000000000000'; END IF;
-  IF _code ~ '^AGD-[A-Z2-9]{6}$' OR upper(trim(_code)) ~ '^AGD-[A-Z2-9]{6}$' THEN
+  IF upper(trim(_code)) ~ '^AGD-[A-Z2-9]{6}$' THEN
     SELECT id INTO v_biz FROM public.businesses WHERE upper(access_code)=upper(trim(_code));
   END IF;
   INSERT INTO public.access_code_attempts(user_id,success) VALUES (v_uid, v_biz IS NOT NULL);
@@ -213,7 +211,6 @@ BEGIN
   RETURN v_email;
 END $$;
 
--- reivindicação: retorna ativo | aguardando_aprovacao | sem_convite | codigo_invalido
 --                | bloqueado_temporariamente | email_nao_confirmado | acesso_encerrado
 CREATE FUNCTION public.claim_staff_invite(_code text) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,pg_temp AS $$
@@ -236,7 +233,6 @@ BEGIN
    WHERE business_id=v_biz AND user_id=v_uid AND status IN ('ativo','aguardando_aprovacao','solicitado');
   IF FOUND THEN RETURN jsonb_build_object('status',m.status,'business_name',b.name); END IF;
 
-  -- trava o convite: a segunda conta simultânea espera e depois não o encontra
   SELECT * INTO m FROM public.business_members
    WHERE business_id=v_biz AND lower(email)=v_email AND user_id IS NULL AND status='pendente'
    FOR UPDATE;
@@ -245,7 +241,6 @@ BEGIN
   v_status := CASE WHEN b.require_staff_approval THEN 'aguardando_aprovacao' ELSE 'ativo' END;
   UPDATE public.business_members SET user_id=v_uid, status=v_status, updated_at=now() WHERE id=m.id;
 
-  -- registro operacional: reutiliza o do convite; senão um sem vínculo com o mesmo e-mail; senão cria
   SELECT id INTO v_staff FROM public.staff_members
    WHERE business_id=v_biz AND (member_id=m.id OR (member_id IS NULL AND lower(email)=v_email))
    ORDER BY (member_id IS NOT DISTINCT FROM m.id) DESC, created_at
@@ -266,7 +261,6 @@ EXCEPTION WHEN unique_violation THEN
   RETURN jsonb_build_object('status','sem_convite');
 END $$;
 
--- código válido sem convite: só pedido; sem acesso e sem staff
 CREATE FUNCTION public.request_business_join(_code text) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,pg_temp AS $$
 DECLARE v_uid uuid := auth.uid(); v_email text; v_biz uuid; v_name text;
@@ -396,12 +390,11 @@ BEGIN
   RETURN v_biz;
 END $$;
 
--- dados mínimos de clientes para a agenda
 CREATE FUNCTION public.agenda_client_names(_biz uuid) RETURNS TABLE(id uuid, name text)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=public,pg_temp AS $$
   SELECT c.id, c.name FROM public.clients c
   WHERE c.business_id=_biz
-    AND ( public.my_has_perm(_biz,'view_all_agenda')
+ AND ( public.my_has_perm(_biz,'view_all_agenda')
        OR ( public.my_has_perm(_biz,'view_agenda') AND EXISTS (
               SELECT 1 FROM public.appointments a
               WHERE a.client_id=c.id AND a.business_id=_biz AND a.staff_id=public.my_staff_id(_biz))))
@@ -415,7 +408,6 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=public,pg_temp AS $$
   WHERE bm.business_id=_biz AND bm.status='ativo' AND public.my_is_member(_biz)
 $$;
 
--- grants individuais
 REVOKE ALL ON FUNCTION public._check_code(text), public._require_confirmed()
   FROM PUBLIC, anon, authenticated;
 DO $$ DECLARE f text; BEGIN
@@ -459,106 +451,105 @@ DROP POLICY "Owners and managers can manage holidays"        ON public.business_
 DROP POLICY "Members can view own or managed availability requests" ON public.availability_requests;
 DROP POLICY "Owners and managers can review availability requests"   ON public.availability_requests;
 DROP POLICY "Staff can create own availability requests"             ON public.availability_requests;
--- mantidas: businesses "Users manage own business", profiles (3), tasks "Users manage own tasks"
 
 -- 2. business_members: somente leitura; escrita só via RPC
 CREATE POLICY bm_select ON public.business_members FOR SELECT TO authenticated
-  USING (user_id = auth.uid() OR public.my_has_perm(business_id,'manage_staff'));
+ USING (user_id = auth.uid() OR public.my_has_perm(business_id,'manage_staff'));
 REVOKE INSERT, UPDATE, DELETE ON public.business_members FROM anon, authenticated;
 
 -- 3. businesses
 CREATE POLICY biz_member_select ON public.businesses FOR SELECT TO authenticated
-  USING (public.my_is_member(id));
+ USING (public.my_is_member(id));
 
 -- 4. clients (dados completos só com manage_clients)
 CREATE POLICY cli_select ON public.clients FOR SELECT TO authenticated USING (public.my_has_perm(business_id,'manage_clients'));
 CREATE POLICY cli_insert ON public.clients FOR INSERT TO authenticated WITH CHECK (public.my_has_perm(business_id,'manage_clients'));
 CREATE POLICY cli_update ON public.clients FOR UPDATE TO authenticated
-  USING (public.my_has_perm(business_id,'manage_clients')) WITH CHECK (public.my_has_perm(business_id,'manage_clients'));
+ USING (public.my_has_perm(business_id,'manage_clients')) WITH CHECK (public.my_has_perm(business_id,'manage_clients'));
 CREATE POLICY cli_delete ON public.clients FOR DELETE TO authenticated USING (public.my_has_perm(business_id,'manage_clients'));
 
 -- 5. services
 CREATE POLICY svc_select ON public.services FOR SELECT TO authenticated USING (public.my_is_member(business_id));
 CREATE POLICY svc_insert ON public.services FOR INSERT TO authenticated WITH CHECK (public.my_has_perm(business_id,'manage_services'));
 CREATE POLICY svc_update ON public.services FOR UPDATE TO authenticated
-  USING (public.my_has_perm(business_id,'manage_services')) WITH CHECK (public.my_has_perm(business_id,'manage_services'));
+ USING (public.my_has_perm(business_id,'manage_services')) WITH CHECK (public.my_has_perm(business_id,'manage_services'));
 CREATE POLICY svc_delete ON public.services FOR DELETE TO authenticated USING (public.my_has_perm(business_id,'manage_services'));
 
--- 6. staff_members (member_id/status só mudam via RPC: coluna protegida por trigger abaixo)
+-- 6. staff_members (member_id/status/business_id só mudam via RPC: grant por coluna)
 CREATE POLICY stf_select ON public.staff_members FOR SELECT TO authenticated USING (public.my_is_member(business_id));
 CREATE POLICY stf_update ON public.staff_members FOR UPDATE TO authenticated
-  USING (public.my_has_perm(business_id,'manage_staff')) WITH CHECK (public.my_has_perm(business_id,'manage_staff'));
+ USING (public.my_has_perm(business_id,'manage_staff')) WITH CHECK (public.my_has_perm(business_id,'manage_staff'));
 REVOKE INSERT, DELETE ON public.staff_members FROM anon, authenticated;
 REVOKE UPDATE ON public.staff_members FROM authenticated;
 GRANT UPDATE (name, role, is_available, phone, avatar_url) ON public.staff_members TO authenticated;
 
 -- 7. appointments
 CREATE POLICY apt_select ON public.appointments FOR SELECT TO authenticated
-  USING ( public.my_has_perm(business_id,'view_all_agenda')
+ USING ( public.my_has_perm(business_id,'view_all_agenda')
        OR (public.my_has_perm(business_id,'view_agenda') AND staff_id IS NOT NULL
            AND staff_id = public.my_staff_id(business_id)) );
 CREATE POLICY apt_insert ON public.appointments FOR INSERT TO authenticated
-  WITH CHECK ( public.my_has_perm(business_id,'edit_agenda')
-    AND public.my_client_in_business(client_id,business_id)
-    AND (service_id IS NULL OR EXISTS (SELECT 1 FROM public.services s WHERE s.id=service_id AND s.business_id=appointments.business_id))
-    AND (staff_id IS NULL OR EXISTS (SELECT 1 FROM public.staff_members m WHERE m.id=staff_id AND m.business_id=appointments.business_id)) );
+ WITH CHECK ( public.my_has_perm(business_id,'edit_agenda')
+ AND public.my_client_in_business(client_id,business_id)
+ AND (service_id IS NULL OR EXISTS (SELECT 1 FROM public.services s WHERE s.id=service_id AND s.business_id=appointments.business_id))
+ AND (staff_id IS NULL OR EXISTS (SELECT 1 FROM public.staff_members m WHERE m.id=staff_id AND m.business_id=appointments.business_id)) );
 CREATE POLICY apt_update ON public.appointments FOR UPDATE TO authenticated
-  USING (public.my_has_perm(business_id,'edit_agenda'))
-  WITH CHECK ( public.my_has_perm(business_id,'edit_agenda')
-    AND public.my_client_in_business(client_id,business_id)
-    AND (service_id IS NULL OR EXISTS (SELECT 1 FROM public.services s WHERE s.id=service_id AND s.business_id=appointments.business_id))
-    AND (staff_id IS NULL OR EXISTS (SELECT 1 FROM public.staff_members m WHERE m.id=staff_id AND m.business_id=appointments.business_id)) );
+ USING (public.my_has_perm(business_id,'edit_agenda'))
+ WITH CHECK ( public.my_has_perm(business_id,'edit_agenda')
+ AND public.my_client_in_business(client_id,business_id)
+ AND (service_id IS NULL OR EXISTS (SELECT 1 FROM public.services s WHERE s.id=service_id AND s.business_id=appointments.business_id))
+ AND (staff_id IS NULL OR EXISTS (SELECT 1 FROM public.staff_members m WHERE m.id=staff_id AND m.business_id=appointments.business_id)) );
 CREATE POLICY apt_delete ON public.appointments FOR DELETE TO authenticated
-  USING (public.my_has_perm(business_id,'edit_agenda'));
+ USING (public.my_has_perm(business_id,'edit_agenda'));
 
 -- 8. time_blocks: corporativo x individual
 CREATE POLICY tb_select ON public.time_blocks FOR SELECT TO authenticated USING (public.my_is_member(business_id));
 CREATE POLICY tb_company_write ON public.time_blocks FOR ALL TO authenticated
-  USING (scope='empresa' AND public.my_has_perm(business_id,'manage_settings'))
-  WITH CHECK (scope='empresa' AND staff_id IS NULL AND public.my_has_perm(business_id,'manage_settings'));
+ USING (scope='empresa' AND public.my_has_perm(business_id,'manage_settings'))
+ WITH CHECK (scope='empresa' AND staff_id IS NULL AND public.my_has_perm(business_id,'manage_settings'));
 CREATE POLICY tb_individual_write ON public.time_blocks FOR ALL TO authenticated
-  USING (scope='individual' AND (staff_id = public.my_staff_id(business_id) OR public.my_has_perm(business_id,'manage_staff')))
-  WITH CHECK (scope='individual' AND staff_id IS NOT NULL
-    AND EXISTS (SELECT 1 FROM public.staff_members m WHERE m.id=staff_id AND m.business_id=time_blocks.business_id)
-    AND (staff_id = public.my_staff_id(business_id) OR public.my_has_perm(business_id,'manage_staff')));
+ USING (scope='individual' AND (staff_id = public.my_staff_id(business_id) OR public.my_has_perm(business_id,'manage_staff')))
+ WITH CHECK (scope='individual' AND staff_id IS NOT NULL
+ AND EXISTS (SELECT 1 FROM public.staff_members m WHERE m.id=staff_id AND m.business_id=time_blocks.business_id)
+ AND (staff_id = public.my_staff_id(business_id) OR public.my_has_perm(business_id,'manage_staff')));
 
 -- 9. custom_roles
 CREATE POLICY cr_select ON public.custom_roles FOR SELECT TO authenticated USING (public.my_is_member(business_id));
 CREATE POLICY cr_insert ON public.custom_roles FOR INSERT TO authenticated WITH CHECK (public.my_has_perm(business_id,'manage_staff'));
 CREATE POLICY cr_update ON public.custom_roles FOR UPDATE TO authenticated
-  USING (public.my_has_perm(business_id,'manage_staff')) WITH CHECK (public.my_has_perm(business_id,'manage_staff'));
+ USING (public.my_has_perm(business_id,'manage_staff')) WITH CHECK (public.my_has_perm(business_id,'manage_staff'));
 CREATE POLICY cr_delete ON public.custom_roles FOR DELETE TO authenticated
-  USING (public.my_has_perm(business_id,'manage_staff') AND NOT is_system);
+ USING (public.my_has_perm(business_id,'manage_staff') AND NOT is_system);
 
 -- 10. staff_schedules
 CREATE POLICY ss_select ON public.staff_schedules FOR SELECT TO authenticated USING (public.my_is_member(business_id));
 CREATE POLICY ss_write ON public.staff_schedules FOR ALL TO authenticated
-  USING (public.my_has_perm(business_id,'manage_staff'))
-  WITH CHECK (public.my_has_perm(business_id,'manage_staff')
-    AND EXISTS (SELECT 1 FROM public.staff_members m WHERE m.id=staff_id AND m.business_id=staff_schedules.business_id));
+ USING (public.my_has_perm(business_id,'manage_staff'))
+ WITH CHECK (public.my_has_perm(business_id,'manage_staff')
+ AND EXISTS (SELECT 1 FROM public.staff_members m WHERE m.id=staff_id AND m.business_id=staff_schedules.business_id));
 
 -- 11. staff_services
 CREATE POLICY ssv_select ON public.staff_services FOR SELECT TO authenticated USING (public.my_is_member(business_id));
 CREATE POLICY ssv_write ON public.staff_services FOR ALL TO authenticated
-  USING (public.my_has_perm(business_id,'manage_staff'))
-  WITH CHECK (public.my_has_perm(business_id,'manage_staff')
-    AND EXISTS (SELECT 1 FROM public.staff_members m WHERE m.id=staff_id AND m.business_id=staff_services.business_id)
-    AND EXISTS (SELECT 1 FROM public.services s WHERE s.id=service_id AND s.business_id=staff_services.business_id));
+ USING (public.my_has_perm(business_id,'manage_staff'))
+ WITH CHECK (public.my_has_perm(business_id,'manage_staff')
+ AND EXISTS (SELECT 1 FROM public.staff_members m WHERE m.id=staff_id AND m.business_id=staff_services.business_id)
+ AND EXISTS (SELECT 1 FROM public.services s WHERE s.id=service_id AND s.business_id=staff_services.business_id));
 
 -- 12. business_holidays
 CREATE POLICY bh_select ON public.business_holidays FOR SELECT TO authenticated USING (public.my_is_member(business_id));
 CREATE POLICY bh_write ON public.business_holidays FOR ALL TO authenticated
-  USING (public.my_has_perm(business_id,'manage_settings')) WITH CHECK (public.my_has_perm(business_id,'manage_settings'));
+ USING (public.my_has_perm(business_id,'manage_settings')) WITH CHECK (public.my_has_perm(business_id,'manage_settings'));
 
 -- 13. availability_requests
 CREATE POLICY ar_select ON public.availability_requests FOR SELECT TO authenticated
-  USING ((requester_user_id = auth.uid() AND public.my_is_member(business_id))
+ USING ((requester_user_id = auth.uid() AND public.my_is_member(business_id))
          OR public.my_has_perm(business_id,'manage_staff'));
 CREATE POLICY ar_insert ON public.availability_requests FOR INSERT TO authenticated
-  WITH CHECK (requester_user_id = auth.uid() AND status='pendente'
-    AND staff_id = public.my_staff_id(business_id));
+ WITH CHECK (requester_user_id = auth.uid() AND status='pendente'
+ AND staff_id = public.my_staff_id(business_id));
 CREATE POLICY ar_update ON public.availability_requests FOR UPDATE TO authenticated
-  USING (public.my_has_perm(business_id,'manage_staff')) WITH CHECK (public.my_has_perm(business_id,'manage_staff'));
+ USING (public.my_has_perm(business_id,'manage_staff')) WITH CHECK (public.my_has_perm(business_id,'manage_staff'));
 
 -- 14. nada operacional para anon
 REVOKE ALL ON public.business_members, public.appointments, public.clients, public.services,
@@ -590,7 +581,7 @@ DO $$ DECLARE n int; BEGIN
   THEN RAISE EXCEPTION 'business_members com política de escrita'; END IF;
   -- contagem exata de políticas por tabela
   SELECT count(*) INTO n FROM pg_policies WHERE schemaname='public';
-  IF n <> 43 THEN RAISE EXCEPTION 'total de políticas inesperado: %', n; END IF;
+  IF n <> 37 THEN RAISE EXCEPTION 'total de políticas inesperado: %', n; END IF;
   -- permissões residuais
   IF has_function_privilege('authenticated','public.has_business_permission(uuid,uuid,text)','EXECUTE')
   OR has_function_privilege('anon','public.my_has_perm(uuid,text)','EXECUTE')
@@ -605,7 +596,7 @@ DO $$ DECLARE n int; BEGIN
   THEN RAISE EXCEPTION 'permissão residual de tabela'; END IF;
 END $$;
 ```
-O total de 43 políticas é calculado assim: 4 de businesses e profiles mantidas + 1 de tasks + 38 novas. O número exato é recontado na implementação a partir do próprio SQL e atualizado antes de aplicar.
+Total esperado: 37 políticas (5 mantidas + 32 novas).
 
 ### M4 — obrigatoriedade (somente após sua decisão)
 ```sql
@@ -687,7 +678,7 @@ Critérios de aceite:
 | Snapshot + M1 | 4–6 |
 | M2 (tabela, helpers, 11 RPCs, grants) | 12–16 |
 | F1 (cadastro, claim, convites, aprovação) | 10–14 |
-| M3 (38 políticas + revokes + pós-checagem) | 8–11 |
+| M3 (32 políticas + revokes + pós-checagem) | 8–11 |
 | F2 (business_id, agenda própria/total, clientes) | 8–12 |
 | M4 | 1–2 |
 | Testes de aceitação | 8–12 |
