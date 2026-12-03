@@ -1,7 +1,5 @@
 # Etapa 1 — Segurança e vínculo de funcionários (versão 4, com correções obrigatórias)
 
-Status: aguardando aprovação explícita. Nada foi executado.
-
 ## 1. Pré-requisitos verificados nesta revisão (somente leitura)
 - `business_members`: 0 duplicidades por (empresa, usuário). Há 1 duplicidade por (empresa, e-mail): membros `c3a06dde…` e `5eb0d81a…`, ambos `pendente`, sem conta.
 - `staff_members`: 0 duplicidades por `member_id`. Cada membro duplicado tem um registro operacional próprio (`83dfcc2d…` → c3a06dde, `d6d7c561…` → 5eb0d81a), ambos `pendente`.
@@ -418,7 +416,7 @@ REVOKE ALL ON FUNCTION public.handle_new_user_profile() FROM PUBLIC, anon, authe
 REVOKE ALL ON FUNCTION public.generate_business_code() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.validate_business_access_code(text) FROM PUBLIC, anon, authenticated;
 ```
-O trigger `on_auth_user_created_profile` executa `handle_new_user_profile` como dono da função, então continua funcionando sem grant a usuários. O teste T-REG-1 confirma isso.
+O trigger de perfil roda como dono da função e segue funcionando sem grant (T-REG-1).
 
 ### M3 — substituição completa das políticas (uma transação)
 ```sql
@@ -605,7 +603,7 @@ ALTER TABLE public.appointments  ALTER COLUMN business_id SET NOT NULL;
 ALTER TABLE public.time_blocks   ALTER COLUMN business_id SET NOT NULL;
 ALTER TABLE public.staff_members ALTER COLUMN business_id SET NOT NULL;
 ```
-Os 3 órfãos (1 agendamento, 1 cliente, 1 serviço) continuam preservados e sem alteração até sua decisão. Enquanto existirem, M4 aborta sozinha.
+Os 3 órfãos ficam intactos; com eles, M4 aborta sozinha.
 
 ## 5. Frontend alterado
 - `auth.tsx`: sem INSERT em business_members nem validação anônima de código; cadastro só cria a conta.
@@ -616,7 +614,7 @@ Os 3 órfãos (1 agendamento, 1 cliente, 1 serviço) continuam preservados e sem
 - `src/test/`: testes da matriz de permissões.
 
 ## 6. Testes de aceitação
-Os testes rodam em SQL, com `SET LOCAL role authenticated` e `request.jwt.claims` dentro de transações finalizadas com ROLLBACK, e no navegador. Personas: Owner A, Gerente A, Recepcionista A, Profissional P1 e Profissional P2 (empresa A), funcionário pendente A, solicitante A e Owner B (empresa B).
+SQL com `SET LOCAL role authenticated` + `request.jwt.claims` e ROLLBACK, e no navegador. Personas: Owner A, Gerente A, Recepcionista A, P1 e P2 (empresa A), pendente A, solicitante A, Owner B.
 
 | ID | Cenário | Esperado |
 |---|---|---|
