@@ -9,13 +9,7 @@ Status: aguardando aprovação explícita. Nada foi executado.
 - Cargos de sistema: Gerente e Recepcionista têm `view_agenda` e `edit_agenda`; Profissional tem só `view_agenda`. Não existe permissão que diferencie "agenda inteira" de "própria agenda".
 - Agendamentos sem profissional: 7.
 - Órfãos sem empresa identificável: 1 agendamento, 1 cliente, 1 serviço.
-- Políticas atuais nas tabelas da Etapa 2:
-  - availability_requests: 3 políticas (view own/managed, review, create own).
-  - business_holidays: 2 (view, manage).
-  - custom_roles: 2 (view, manage).
-  - staff_schedules: 2 (view, manage).
-  - staff_services: 2 (view, manage).
-- Políticas atuais nas demais tabelas: businesses tem 1 (dono). profiles tem 3 (só o próprio). As tabelas operacionais têm 1 cada, do tipo `auth.uid() = user_id`. business_members tem 4.
+- As políticas atuais de todas as tabelas foram listadas e são removidas uma a uma no item 1 de M3.
 
 ## 2. Decisões de projeto
 1. **Vínculos só por RPC.** Fica uma única política de SELECT em `business_members`; não há política de INSERT, UPDATE ou DELETE. A alteração de cargo e dados é feita pela RPC `update_business_member`, que aceita só nome, telefone e cargo e nunca altera owner, status ou `user_id`.
@@ -134,8 +128,6 @@ UPDATE public.custom_roles
 
 COMMENT ON COLUMN public.staff_members.user_id IS 'Conta da empresa (dono) que gerencia o registro; a conta do funcionário é member_id -> business_members.user_id';
 COMMENT ON COLUMN public.clients.business_id IS 'NULL = registro legado órfão, preservado até decisão';
-COMMENT ON COLUMN public.services.business_id IS 'NULL = registro legado órfão, preservado até decisão';
-COMMENT ON COLUMN public.appointments.business_id IS 'NULL = registro legado órfão, preservado até decisão';
 ```
 
 ### M2 — tentativas, helpers, RPCs e grants
