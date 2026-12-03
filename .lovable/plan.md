@@ -1,6 +1,20 @@
-# Etapa 1 — Segurança e vínculo de funcionários (versão 6)
+# Etapa 1 — Segurança e vínculo de funcionários (versão 7)
 
-Somente planejamento. Nada foi executado.
+Somente planejamento. **Nenhum código ou banco foi alterado e nenhuma migração foi executada.** As únicas operações feitas foram consultas de leitura.
+
+## 0. Correções da versão 7 (revisão M2.12–M4)
+| # | Ponto | Correção |
+|---|---|---|
+| 1 | `businesses`: a política mantida "Users manage own business" (ALL), somada ao grant amplo, permitia ao dono alterar `id`, `user_id`, `slug`, `access_code` e excluir ou inserir empresas diretamente | M3 revoga INSERT/DELETE/UPDATE de tabela; UPDATE só por coluna (nome, endereço, telefone, horário, descrição, categoria, intervalo, antecedência de cancelamento, exigir aprovação); criação só por `create_owner_business`. Troca de código fica para uma RPC futura |
+| 2 | `_guard_staff_members` não verificava se `member_id` existia; ambiguidade sobre vínculo de owner | `FOUND` obrigatório; vínculo de outra empresa recusado; `user_id` sempre igual ao do vínculo. **Decisão: nesta etapa nenhum profissional pode estar ligado ao vínculo `owner` nem à conta do dono.** Um perfil profissional do Owner fica para decisão futura. As pós-checagens seguem a mesma regra |
+| 3 | `is_available` exigia `manage_staff` | RPC `set_my_availability` (só o próprio profissional ativo, só esse campo); `manage_staff` continua podendo alterar pela coluna liberada |
+| 4 | Checagens com `'public'` | **verificado no ambiente real (PostgreSQL 17.12):** `has_table_privilege('public', ...)` e `has_function_privilege('public', ...)` são aceitos e responderam `false`/`true` corretamente. Também há conferência direta do ACL com `aclexplode` (grantee 0 = PUBLIC), para tabela, coluna e função. As funções `has_*_privilege` já consideram privilégios herdados por membership |
+| 5 | Lista de permissões (8 vs 9) | fonte única `_permission_keys()` com 9 chaves (as 8 originais + `view_all_agenda`), usada por `my_has_perm`, pelo trigger e pelas checagens. M1 completa todos os cargos com as 9 chaves (as ausentes como `false`). O trigger recusa cargo incompleto e `name`/`description`/`permissions` nulos (NOT NULL confirmado no M0). O frontend passa a usar as mesmas 9 |
+| 6 | Pedidos de folga | criação exige e-mail confirmado e profissional ativo; tipo validado; listagem com colunas explícitas por perfil e `effective_status` calculado (vencido aparece como expirado mesmo antes de o banco gravar) |
+| 7 | Pós-checagem M3 | funções comparadas por assinatura completa; ACL de tabela, coluna e função conferido para PUBLIC, anon, authenticated e service_role; chamadas de função nas políticas limitadas a uma lista permitida; **checagem funcional dentro da própria migração** com `SET LOCAL ROLE authenticated` e as contas reais dos donos (sem alterar `auth.users`) |
+
+**Achado adicional desta revisão:** hoje `anon` tem todos os privilégios de tabela em `businesses` (ACL `anon=arwdDxtm`), e provavelmente nas demais tabelas. Isso é contido apenas pela RLS. M3 revoga esses privilégios e a pós-checagem confirma.
+
 
 ## 1. Estado real verificado (leitura, 03/12/2026)
 - `staff_members` (4 linhas): todas com `user_id` = dono da empresa; nenhum membro ligado tem conta. 3 estão `pendente`, e 1 (`d5e78b76…`) está `ativo` ligado a um membro `ativo` **sem conta**, um estado inconsistente.
@@ -294,7 +308,10 @@ UPDATE public.time_blocks t SET business_id=b.id, scope='empresa' FROM public.bu
 
 -- ===== 7. view_all_agenda somente para Gerente e Recepcionista de sistema =====
 UPDATE public.custom_roles
-   SET permissions = permissions || jsonb_build_object('view_all_agenda', is_system AND name IN ('Gerente','Recepcionista'));
+   SET permissions = jsonb_build_object('view_agenda',false,'edit_agenda',false,'manage_staff',false,'manage_clients',false,
+                       'manage_services',false,'view_reports',false,'manage_settings',false,'view_finances',false)
+                     || permissions
+                     || jsonb_build_object('view_all_agenda', is_system AND name IN ('Gerente','Recepcionista'));
 
 -- ===== 8. pós-checagem de M1 =====
 DO $$ BEGIN
@@ -313,6 +330,10 @@ DO $$ BEGIN
   OR EXISTS (SELECT 1 FROM public.appointments WHERE business_id IS NULL AND id<>'894c16ad-c9db-42c1-8f8a-1d17dc371e93')
   OR EXISTS (SELECT 1 FROM public.time_blocks WHERE business_id IS NULL)
   THEN RAISE EXCEPTION 'M1: preenchimento incompleto fora dos órfãos'; END IF;
+  IF EXISTS (SELECT 1 FROM public.custom_roles WHERE (SELECT count(*) FROM jsonb_object_keys(permissions)) <> 9
+             OR NOT permissions ?& ARRAY['view_agenda','view_all_agenda','edit_agenda','manage_staff','manage_clients',
+                                         'manage_services','view_reports','manage_settings','view_finances'])
+  THEN RAISE EXCEPTION 'M1: cargo sem as 9 permissões'; END IF;
   IF (SELECT count(*) FROM public.custom_roles WHERE (permissions->>'view_all_agenda')::boolean
         AND NOT (is_system AND name IN ('Gerente','Recepcionista'))) > 0
   THEN RAISE EXCEPTION 'M1: view_all_agenda em cargo indevido'; END IF;
@@ -360,10 +381,14 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=public,pg_temp AS $$
   SELECT public.my_is_owner(_biz) OR EXISTS (
     SELECT 1 FROM public.business_members WHERE business_id=_biz AND user_id=auth.uid() AND status='ativo')
 $$;
+CREATE FUNCTION public._permission_keys() RETURNS text[]
+LANGUAGE sql IMMUTABLE SET search_path=public,pg_temp AS $$
+  SELECT ARRAY['view_agenda','view_all_agenda','edit_agenda','manage_staff','manage_clients',
+               'manage_services','view_reports','manage_settings','view_finances']
+$$;
 CREATE FUNCTION public.my_has_perm(_biz uuid, _perm text) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=public,pg_temp AS $$
-  SELECT _perm IN ('view_agenda','view_all_agenda','edit_agenda','manage_staff','manage_clients',
-                   'manage_services','view_reports','manage_settings','view_finances')
+  SELECT _perm = ANY (public._permission_keys())
   AND (public.my_is_owner(_biz) OR EXISTS (
     SELECT 1 FROM public.business_members bm
     JOIN public.custom_roles cr ON cr.id=bm.custom_role_id AND cr.business_id=bm.business_id
@@ -675,14 +700,17 @@ BEGIN
   IF TG_OP IN ('INSERT','UPDATE') THEN
     IF jsonb_typeof(NEW.permissions)<>'object' THEN RAISE EXCEPTION 'permissions inválido'; END IF;
     FOR k IN SELECT key FROM jsonb_each(NEW.permissions) LOOP
-      IF k NOT IN ('view_agenda','view_all_agenda','edit_agenda','manage_staff','manage_clients',
-                   'manage_services','view_reports','manage_settings','view_finances')
-         OR jsonb_typeof(NEW.permissions->k)<>'boolean'
+      IF NOT (k = ANY (public._permission_keys())) OR jsonb_typeof(NEW.permissions->k)<>'boolean'
       THEN RAISE EXCEPTION 'permissão inválida: %', k; END IF;
       IF NOT v_owner AND (NEW.permissions->>k)::boolean AND NOT public.my_has_perm(v_biz,k)
       THEN RAISE EXCEPTION 'não é possível conceder %', k USING ERRCODE='42501'; END IF;
     END LOOP;
-    IF length(trim(NEW.name)) NOT BETWEEN 1 AND 60 OR length(NEW.description)>300 THEN RAISE EXCEPTION 'dados inválidos'; END IF;
+    IF NEW.name IS NULL OR NEW.description IS NULL OR NEW.permissions IS NULL
+       OR length(trim(NEW.name)) NOT BETWEEN 1 AND 60 OR length(NEW.description) > 300
+    THEN RAISE EXCEPTION 'dados inválidos'; END IF;
+    -- todas as chaves devem estar presentes (cargo sempre completo)
+    IF EXISTS (SELECT 1 FROM unnest(public._permission_keys()) k WHERE NOT NEW.permissions ? k)
+    THEN RAISE EXCEPTION 'permissions incompleto'; END IF;
   END IF;
   IF TG_OP='INSERT' AND NEW.is_system AND NOT v_owner THEN
     RAISE EXCEPTION 'cargo de sistema só é criado com a empresa' USING ERRCODE='42501'; END IF;
@@ -726,13 +754,18 @@ $$;
 
 CREATE FUNCTION public.create_availability_request(_biz uuid, _type text, _start date, _end date, _reason text)
 RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,pg_temp AS $$
-DECLARE v_staff uuid := public.my_staff_id(_biz); v_id uuid;
+DECLARE v_staff uuid; v_id uuid;
 BEGIN
+  IF public._require_confirmed() IS NULL THEN RAISE EXCEPTION 'confirme seu e-mail' USING ERRCODE='42501'; END IF;
+  v_staff := public.my_staff_id(_biz);                       -- exige vínculo e profissional ativos da própria conta
   IF v_staff IS NULL THEN RAISE EXCEPTION 'sem permissão' USING ERRCODE='42501'; END IF;
-  IF _start IS NULL OR _end IS NULL OR _end < _start OR _start < current_date THEN RAISE EXCEPTION 'datas inválidas'; END IF;
+  IF _type IS NULL OR _type NOT IN ('folga','ferias','ausencia') THEN RAISE EXCEPTION 'tipo inválido'; END IF;
+  IF _start IS NULL OR _end IS NULL OR _end < _start OR _start < current_date OR _end > current_date + 365
+  THEN RAISE EXCEPTION 'datas inválidas'; END IF;
+  IF length(COALESCE(_reason,'')) > 500 THEN RAISE EXCEPTION 'motivo muito longo'; END IF;
   INSERT INTO public.availability_requests(business_id,staff_id,requester_user_id,request_type,start_date,end_date,reason,status)
   VALUES (_biz, v_staff, auth.uid(), _type, _start, _end, COALESCE(trim(_reason),''), 'pendente')
-  RETURNING id INTO v_id;
+  RETURNING id INTO v_id;                                   -- expires_at vem do default (now() + 7 dias)
   RETURN v_id;
 END $$;
 
@@ -770,20 +803,41 @@ BEGIN
   RETURN 'cancelado';
 END $$;
 
+-- profissional: só os próprios; manage_staff: todos da empresa. reviewed_by só para quem administra.
 CREATE FUNCTION public.list_availability_requests(_biz uuid)
-RETURNS SETOF public.availability_requests
+RETURNS TABLE(id uuid, staff_id uuid, staff_name text, request_type text, start_date date, end_date date,
+              reason text, status text, effective_status text, expires_at timestamptz,
+              reviewed_at timestamptz, reviewed_by uuid, is_mine boolean, created_at timestamptz)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,pg_temp AS $$
+DECLARE v_admin boolean;
 BEGIN
   IF NOT public.my_is_member(_biz) THEN RAISE EXCEPTION 'sem permissão' USING ERRCODE='42501'; END IF;
+  v_admin := public.my_has_perm(_biz,'manage_staff');
   PERFORM public._expire_availability(_biz);
-  RETURN QUERY SELECT * FROM public.availability_requests r
-   WHERE r.business_id=_biz AND (r.requester_user_id=auth.uid() OR public.my_has_perm(_biz,'manage_staff'))
-   ORDER BY r.created_at DESC;
+  RETURN QUERY
+    SELECT r.id, r.staff_id, s.name, r.request_type, r.start_date, r.end_date, r.reason, r.status,
+           CASE WHEN r.status='pendente' AND r.expires_at < now() THEN 'expirado' ELSE r.status END,
+           r.expires_at, r.reviewed_at,
+           CASE WHEN v_admin THEN r.reviewed_by END,
+           r.requester_user_id = auth.uid(), r.created_at
+      FROM public.availability_requests r JOIN public.staff_members s ON s.id=r.staff_id
+     WHERE r.business_id=_biz AND (r.requester_user_id=auth.uid() OR v_admin)
+     ORDER BY r.created_at DESC;
+END $$;
+
+-- disponibilidade do próprio profissional (somente is_available)
+CREATE FUNCTION public.set_my_availability(_biz uuid, _available boolean) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,pg_temp AS $$
+DECLARE v_staff uuid := public.my_staff_id(_biz);
+BEGIN
+  IF v_staff IS NULL OR _available IS NULL THEN RAISE EXCEPTION 'sem permissão' USING ERRCODE='42501'; END IF;
+  UPDATE public.staff_members SET is_available=_available WHERE id=v_staff;
 END $$;
 
 -- ===== 2.15 grants individuais =====
 REVOKE ALL ON FUNCTION public._role_exceeds_mine(uuid,uuid), public._can_manage_member(public.business_members),
-  public._require_confirmed(), public._check_code(text), public._guard_custom_roles(), public._expire_availability(uuid)
+  public._require_confirmed(), public._check_code(text), public._guard_custom_roles(), public._expire_availability(uuid),
+  public._permission_keys()
   FROM PUBLIC, anon, authenticated;
 DO $$ DECLARE f text; BEGIN
   FOREACH f IN ARRAY ARRAY[
@@ -794,7 +848,7 @@ DO $$ DECLARE f text; BEGIN
     'update_business_member(uuid,text,text,uuid)','remove_business_member(uuid)','reinvite_business_member(uuid)',
     'agenda_client_names(uuid)','team_directory(uuid)',
     'create_availability_request(uuid,text,date,date,text)','review_availability_request(uuid,boolean)',
-    'cancel_availability_request(uuid)','list_availability_requests(uuid)']
+    'cancel_availability_request(uuid)','list_availability_requests(uuid)','set_my_availability(uuid,boolean)']
   LOOP
     EXECUTE format('REVOKE ALL ON FUNCTION public.%s FROM PUBLIC, anon', f);
     EXECUTE format('GRANT EXECUTE ON FUNCTION public.%s TO authenticated, service_role', f);
@@ -890,18 +944,20 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,pg_temp AS $$
 DECLARE m public.business_members; v_owner uuid;
 BEGIN
   IF NEW.business_id IS NULL THEN RAISE EXCEPTION 'profissional sem empresa'; END IF;
+  SELECT user_id INTO v_owner FROM public.businesses WHERE id=NEW.business_id;
+  IF NOT FOUND THEN RAISE EXCEPTION 'empresa inexistente'; END IF;
+  IF TG_OP='UPDATE' AND NEW.business_id <> OLD.business_id THEN RAISE EXCEPTION 'empresa não pode mudar'; END IF;
   IF NEW.member_id IS NOT NULL THEN
     SELECT * INTO m FROM public.business_members WHERE id=NEW.member_id;
+    IF NOT FOUND THEN RAISE EXCEPTION 'vínculo inexistente'; END IF;
     IF m.business_id <> NEW.business_id THEN RAISE EXCEPTION 'vínculo de outra empresa'; END IF;
+    IF m.member_role = 'owner' THEN RAISE EXCEPTION 'vínculo de proprietário não pode ser profissional nesta etapa'; END IF;
   END IF;
   IF NEW.user_id IS NOT NULL THEN
-    IF NEW.member_id IS NULL OR m.user_id IS DISTINCT FROM NEW.user_id
-    THEN RAISE EXCEPTION 'conta do profissional deve ser a do vínculo'; END IF;
-    SELECT user_id INTO v_owner FROM public.businesses WHERE id=NEW.business_id;
-    IF NEW.user_id = v_owner AND m.member_role <> 'owner'
-    THEN RAISE EXCEPTION 'conta do proprietário não pode ser associada a um funcionário'; END IF;
+    IF NEW.member_id IS NULL THEN RAISE EXCEPTION 'conta exige vínculo'; END IF;
+    IF m.user_id IS DISTINCT FROM NEW.user_id THEN RAISE EXCEPTION 'conta diferente da do vínculo'; END IF;
+    IF NEW.user_id = v_owner THEN RAISE EXCEPTION 'conta do proprietário não pode ser profissional'; END IF;
   END IF;
-  IF TG_OP='UPDATE' AND NEW.business_id <> OLD.business_id THEN RAISE EXCEPTION 'empresa não pode mudar'; END IF;
   RETURN NEW;
 END $$;
 REVOKE ALL ON FUNCTION public._guard_staff_members() FROM PUBLIC, anon, authenticated;
@@ -1007,7 +1063,7 @@ GRANT ALL ON ALL TABLES IN SCHEMA public TO service_role;
 GRANT SELECT ON public.business_members TO authenticated;
 REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON public.business_members FROM authenticated;
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.appointments, public.clients, public.services, public.time_blocks,
-  public.staff_schedules, public.staff_services, public.business_holidays, public.businesses, public.tasks TO authenticated;
+  public.staff_schedules, public.staff_services, public.business_holidays, public.tasks TO authenticated;
 REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON public.staff_members FROM authenticated;
 GRANT SELECT ON public.staff_members TO authenticated;
 GRANT UPDATE (name, role, is_available, phone, avatar_url) ON public.staff_members TO authenticated;
@@ -1018,6 +1074,13 @@ GRANT UPDATE (name, description, permissions) ON public.custom_roles TO authenti
 REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON public.availability_requests FROM authenticated;
 GRANT SELECT ON public.availability_requests TO authenticated;
 REVOKE TRUNCATE ON ALL TABLES IN SCHEMA public FROM authenticated;
+-- businesses: sem INSERT/DELETE direto e sem UPDATE de campos estruturais
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON public.businesses FROM authenticated;
+GRANT SELECT ON public.businesses TO authenticated;
+GRANT UPDATE (name, address, phone, opening_hours, description, category, buffer_minutes,
+              cancellation_hours, require_staff_approval, updated_at) ON public.businesses TO authenticated;
+-- a política mantida "Users manage own business" (ALL) passa a valer só para SELECT e para essas colunas
+
 
 -- ===== 3.6 helpers antigos fora do alcance =====
 REVOKE ALL ON FUNCTION public.has_business_permission(uuid,uuid,text) FROM PUBLIC, anon, authenticated;
@@ -1025,114 +1088,151 @@ REVOKE ALL ON FUNCTION public.is_business_member(uuid,uuid)          FROM PUBLIC
 REVOKE ALL ON FUNCTION public.is_business_owner(uuid,uuid)           FROM PUBLIC, anon, authenticated;
 
 -- ===== 3.7 pós-checagem completa (qualquer falha desfaz M3 inteira) =====
-CREATE TEMP TABLE _exp(t text, n text, cmd text, req text) ON COMMIT DROP;
+-- 3.7.1 políticas esperadas: tabela, nome, comando
+CREATE TEMP TABLE _exp(t text, n text, cmd text) ON COMMIT DROP;
 INSERT INTO _exp VALUES
- ('business_members','bm_select','SELECT','my_has_perm'),
- ('businesses','Users manage own business','ALL','auth.uid()'),
- ('businesses','biz_member_select','SELECT','my_is_member'),
- ('profiles','Users can insert own profile','INSERT','auth.uid()'),
- ('profiles','Users can update own profile','UPDATE','auth.uid()'),
- ('profiles','Users can view own profile','SELECT','auth.uid()'),
- ('tasks','Users manage own tasks','ALL','auth.uid()'),
- ('clients','cli_select','SELECT','manage_clients'),('clients','cli_insert','INSERT','manage_clients'),
- ('clients','cli_update','UPDATE','manage_clients'),('clients','cli_delete','DELETE','manage_clients'),
- ('services','svc_select','SELECT','my_is_member'),('services','svc_insert','INSERT','manage_services'),
- ('services','svc_update','UPDATE','manage_services'),('services','svc_delete','DELETE','manage_services'),
- ('staff_members','stf_select','SELECT','my_is_member'),('staff_members','stf_update','UPDATE','manage_staff'),
- ('appointments','apt_select','SELECT','my_can_see_staff_agenda'),('appointments','apt_insert','INSERT','edit_agenda'),
- ('appointments','apt_update','UPDATE','edit_agenda'),('appointments','apt_delete','DELETE','edit_agenda'),
- ('time_blocks','tb_select','SELECT','my_is_member'),('time_blocks','tb_company_write','ALL','manage_settings'),
- ('time_blocks','tb_individual_write','ALL','my_staff_id'),
- ('custom_roles','cr_select','SELECT','my_is_member'),('custom_roles','cr_insert','INSERT','manage_staff'),
- ('custom_roles','cr_update','UPDATE','manage_staff'),('custom_roles','cr_delete','DELETE','manage_staff'),
- ('staff_schedules','ss_select','SELECT','my_is_member'),('staff_schedules','ss_write','ALL','manage_staff'),
- ('staff_services','ssv_select','SELECT','my_is_member'),('staff_services','ssv_write','ALL','manage_staff'),
- ('business_holidays','bh_select','SELECT','my_is_member'),('business_holidays','bh_write','ALL','manage_settings'),
- ('availability_requests','ar_select','SELECT','my_is_member');
+ ('business_members','bm_select','SELECT'),
+ ('businesses','Users manage own business','ALL'),('businesses','biz_member_select','SELECT'),
+ ('profiles','Users can insert own profile','INSERT'),('profiles','Users can update own profile','UPDATE'),
+ ('profiles','Users can view own profile','SELECT'),('tasks','Users manage own tasks','ALL'),
+ ('clients','cli_select','SELECT'),('clients','cli_insert','INSERT'),('clients','cli_update','UPDATE'),('clients','cli_delete','DELETE'),
+ ('services','svc_select','SELECT'),('services','svc_insert','INSERT'),('services','svc_update','UPDATE'),('services','svc_delete','DELETE'),
+ ('staff_members','stf_select','SELECT'),('staff_members','stf_update','UPDATE'),
+ ('appointments','apt_select','SELECT'),('appointments','apt_insert','INSERT'),('appointments','apt_update','UPDATE'),('appointments','apt_delete','DELETE'),
+ ('time_blocks','tb_select','SELECT'),('time_blocks','tb_company_write','ALL'),('time_blocks','tb_individual_write','ALL'),
+ ('custom_roles','cr_select','SELECT'),('custom_roles','cr_insert','INSERT'),('custom_roles','cr_update','UPDATE'),('custom_roles','cr_delete','DELETE'),
+ ('staff_schedules','ss_select','SELECT'),('staff_schedules','ss_write','ALL'),
+ ('staff_services','ssv_select','SELECT'),('staff_services','ssv_write','ALL'),
+ ('business_holidays','bh_select','SELECT'),('business_holidays','bh_write','ALL'),
+ ('availability_requests','ar_select','SELECT');
 
-DO $$ DECLARE r record; e text; t text; BEGIN
-  -- políticas sobrando/faltando, nos dois sentidos
-  FOR r IN SELECT tablename AS t, policyname AS n FROM pg_policies WHERE schemaname='public'
-           EXCEPT SELECT t, n FROM _exp LOOP
+-- 3.7.2 funções esperadas por assinatura completa e quem pode executá-las
+CREATE TEMP TABLE _expf(sig text, auth_exec boolean) ON COMMIT DROP;
+INSERT INTO _expf VALUES
+ ('generate_business_code()',false),('handle_new_user_profile()',false),
+ ('has_business_permission(_user_id uuid, _business_id uuid, _perm text)',false),
+ ('is_business_member(_user_id uuid, _business_id uuid)',false),('is_business_owner(_user_id uuid, _business_id uuid)',false),
+ ('validate_business_access_code(_code text)',false),
+ ('_permission_keys()',false),('_role_exceeds_mine(_role uuid, _biz uuid)',false),
+ ('_can_manage_member(_member business_members)',false),('_require_confirmed()',false),('_check_code(_code text)',false),
+ ('_guard_custom_roles()',false),('_guard_staff_members()',false),('_expire_availability(_biz uuid)',false),
+ ('my_is_owner(_biz uuid)',true),('my_is_member(_biz uuid)',true),('my_has_perm(_biz uuid, _perm text)',true),
+ ('my_staff_id(_biz uuid)',true),('my_can_see_staff_agenda(_biz uuid, _staff uuid)',true),
+ ('my_client_in_business(_client uuid, _biz uuid)',true),
+ ('create_owner_business(_name text, _phone text, _category text)',true),
+ ('invite_business_member(_biz uuid, _email text, _name text, _phone text, _role uuid)',true),
+ ('claim_staff_invite(_code text)',true),('request_business_join(_code text)',true),
+ ('review_business_member(_member uuid, _approve boolean, _role uuid)',true),
+ ('update_business_member(_member uuid, _name text, _phone text, _role uuid)',true),
+ ('remove_business_member(_member uuid)',true),('reinvite_business_member(_member uuid)',true),
+ ('agenda_client_names(_biz uuid)',true),('team_directory(_biz uuid)',true),
+ ('create_availability_request(_biz uuid, _type text, _start date, _end date, _reason text)',true),
+ ('review_availability_request(_id uuid, _approve boolean)',true),('cancel_availability_request(_id uuid)',true),
+ ('list_availability_requests(_biz uuid)',true),('set_my_availability(_biz uuid, _available boolean)',true);
+
+-- 3.7.3 funções que podem aparecer nas expressões das políticas
+CREATE TEMP TABLE _allowfn(f text) ON COMMIT DROP;
+INSERT INTO _allowfn VALUES ('auth.uid'),('uid'),('my_is_member'),('my_has_perm'),('my_is_owner'),('my_staff_id'),
+ ('my_can_see_staff_agenda'),('my_client_in_business');
+
+DO $$ DECLARE r record; e text; t text; c record; fn text; BEGIN
+  -- políticas: conjunto exato nos dois sentidos
+  FOR r IN SELECT tablename AS t, policyname AS n FROM pg_policies WHERE schemaname='public' EXCEPT SELECT t,n FROM _exp LOOP
     RAISE EXCEPTION 'M3: política não prevista %.%', r.t, r.n; END LOOP;
-  FOR r IN SELECT t, n FROM _exp EXCEPT SELECT tablename, policyname FROM pg_policies WHERE schemaname='public' LOOP
+  FOR r IN SELECT t,n FROM _exp EXCEPT SELECT tablename, policyname FROM pg_policies WHERE schemaname='public' LOOP
     RAISE EXCEPTION 'M3: política ausente %.%', r.t, r.n; END LOOP;
-  -- comando, papel, tipo, expressão
-  FOR r IN SELECT p.*, x.cmd AS ecmd, x.req FROM pg_policies p JOIN _exp x ON x.t=p.tablename AND x.n=p.policyname
-           WHERE p.schemaname='public' LOOP
+  FOR r IN SELECT p.*, x.cmd AS ecmd FROM pg_policies p JOIN _exp x ON x.t=p.tablename AND x.n=p.policyname WHERE p.schemaname='public' LOOP
     e := concat(r.qual,' ',r.with_check);
-    IF r.cmd <> r.ecmd OR r.roles <> ARRAY['authenticated']::name[] OR r.permissive <> 'PERMISSIVE'
+    IF r.cmd<>r.ecmd OR r.roles<>ARRAY['authenticated']::name[] OR r.permissive<>'PERMISSIVE'
     THEN RAISE EXCEPTION 'M3: definição divergente em %', r.policyname; END IF;
-    IF position(r.req IN e) = 0 THEN RAISE EXCEPTION 'M3: expressão sem % em %', r.req, r.policyname; END IF;
-    IF e ~ '(has_business_permission|is_business_member|is_business_owner)\(' OR btrim(e) ~* '^(true|\(true\))$'
-    THEN RAISE EXCEPTION 'M3: expressão proibida em %', r.policyname; END IF;
+    IF r.cmd IN ('SELECT','DELETE','UPDATE','ALL') AND r.qual IS NULL THEN RAISE EXCEPTION 'M3: USING ausente em %', r.policyname; END IF;
+    IF r.cmd IN ('INSERT','UPDATE','ALL') AND r.with_check IS NULL AND r.cmd='INSERT' THEN RAISE EXCEPTION 'M3: WITH CHECK ausente em %', r.policyname; END IF;
+    -- somente funções permitidas nas expressões
+    FOR fn IN SELECT (regexp_matches(e, '([a-z_][a-z0-9_\.]*)\(', 'g'))[1] LOOP
+      IF fn NOT IN (SELECT f FROM _allowfn) AND fn NOT IN ('EXISTS','exists','COALESCE','coalesce')
+      THEN RAISE EXCEPTION 'M3: função % não permitida em %', fn, r.policyname; END IF;
+    END LOOP;
+    IF e ~* '(^|\s|\()true(\s|\)|$)' THEN RAISE EXCEPTION 'M3: literal true em %', r.policyname; END IF;
     IF r.tablename NOT IN ('businesses','profiles','tasks','business_members') AND e !~ 'business_id'
     THEN RAISE EXCEPTION 'M3: política sem business_id em %', r.policyname; END IF;
-    IF r.tablename='staff_members' AND e ~ 'auth\.uid\(\) = user_id'
-    THEN RAISE EXCEPTION 'M3: staff_members com regra por user_id'; END IF;
   END LOOP;
-  -- RLS em todas as tabelas
+
+  -- RLS
   IF EXISTS (SELECT 1 FROM pg_class WHERE relnamespace='public'::regnamespace AND relkind='r' AND NOT relrowsecurity)
   THEN RAISE EXCEPTION 'M3: tabela sem RLS'; END IF;
-  -- privilégios de tabela: PUBLIC e anon nada; service_role tudo
+
+  -- ACL direto: nada concedido a PUBLIC (grantee 0) ou anon em tabelas, colunas e funções de public
+  IF EXISTS (SELECT 1 FROM pg_class cl, aclexplode(cl.relacl) a
+             WHERE cl.relnamespace='public'::regnamespace AND cl.relkind='r'
+               AND (a.grantee=0 OR a.grantee='anon'::regrole))
+  OR EXISTS (SELECT 1 FROM pg_attribute at JOIN pg_class cl ON cl.oid=at.attrelid, aclexplode(at.attacl) a
+             WHERE cl.relnamespace='public'::regnamespace AND (a.grantee=0 OR a.grantee='anon'::regrole))
+  OR EXISTS (SELECT 1 FROM pg_proc p, aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a
+             WHERE p.pronamespace='public'::regnamespace AND (a.grantee=0 OR a.grantee='anon'::regrole))
+  THEN RAISE EXCEPTION 'M3: privilégio direto para PUBLIC/anon'; END IF;
+
+  -- privilégio efetivo (inclui herança por membership)
   FOR t IN SELECT relname FROM pg_class WHERE relnamespace='public'::regnamespace AND relkind='r' LOOP
-    IF has_table_privilege('anon',  'public.'||quote_ident(t),'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+    IF has_table_privilege('anon','public.'||quote_ident(t),'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
     OR has_table_privilege('public','public.'||quote_ident(t),'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
-    OR has_any_column_privilege('anon','public.'||quote_ident(t),'SELECT,INSERT,UPDATE')
-    THEN RAISE EXCEPTION 'M3: PUBLIC/anon com acesso em %', t; END IF;
+    OR has_any_column_privilege('anon','public.'||quote_ident(t),'SELECT,INSERT,UPDATE,REFERENCES')
+    THEN RAISE EXCEPTION 'M3: PUBLIC/anon com acesso efetivo em %', t; END IF;
     IF NOT has_table_privilege('service_role','public.'||quote_ident(t),'SELECT,INSERT,UPDATE,DELETE')
     THEN RAISE EXCEPTION 'M3: service_role sem acesso em %', t; END IF;
     IF has_table_privilege('authenticated','public.'||quote_ident(t),'TRUNCATE')
-    THEN RAISE EXCEPTION 'M3: TRUNCATE em %', t; END IF;
+    THEN RAISE EXCEPTION 'M3: TRUNCATE para authenticated em %', t; END IF;
   END LOOP;
-  -- authenticated: escritas que só existem por RPC
-  IF has_table_privilege('authenticated','public.business_members','INSERT')
-  OR has_table_privilege('authenticated','public.business_members','UPDATE')
-  OR has_table_privilege('authenticated','public.business_members','DELETE')
-  OR has_any_column_privilege('authenticated','public.business_members','INSERT,UPDATE')
-  OR has_table_privilege('authenticated','public.staff_members','INSERT')
-  OR has_table_privilege('authenticated','public.staff_members','DELETE')
-  OR has_column_privilege('authenticated','public.staff_members','user_id','UPDATE')
-  OR has_column_privilege('authenticated','public.staff_members','member_id','UPDATE')
-  OR has_column_privilege('authenticated','public.staff_members','business_id','UPDATE')
-  OR has_column_privilege('authenticated','public.staff_members','status','UPDATE')
-  OR has_column_privilege('authenticated','public.custom_roles','business_id','UPDATE')
-  OR has_column_privilege('authenticated','public.custom_roles','is_system','UPDATE')
-  OR has_column_privilege('authenticated','public.custom_roles','is_system','INSERT')
-  OR has_table_privilege('authenticated','public.availability_requests','INSERT')
-  OR has_table_privilege('authenticated','public.availability_requests','UPDATE')
-  OR has_table_privilege('authenticated','public.availability_requests','DELETE')
-  OR has_any_column_privilege('authenticated','public.availability_requests','INSERT,UPDATE')
-  OR has_table_privilege('authenticated','public.access_code_attempts','SELECT')
-  THEN RAISE EXCEPTION 'M3: privilégio residual de authenticated'; END IF;
-  -- auditoria de TODAS as funções de public
+
+  -- authenticated: matriz exata de escrita por coluna nas tabelas sensíveis
+  FOR c IN SELECT * FROM (VALUES
+     ('business_members',NULL::text[],NULL::text[]),
+     ('availability_requests',NULL,NULL),
+     ('access_code_attempts',NULL,NULL),
+     ('staff_members',NULL,ARRAY['name','role','is_available','phone','avatar_url']),
+     ('custom_roles',ARRAY['business_id','name','description','permissions'],ARRAY['name','description','permissions']),
+     ('businesses',NULL,ARRAY['name','address','phone','opening_hours','description','category','buffer_minutes',
+                              'cancellation_hours','require_staff_approval','updated_at'])) v(t, ins, upd)
+  LOOP
+    FOR r IN SELECT attname::text AS col FROM pg_attribute
+             WHERE attrelid=('public.'||c.t)::regclass AND attnum>0 AND NOT attisdropped LOOP
+      IF has_column_privilege('authenticated','public.'||c.t, r.col,'INSERT') <> (r.col = ANY (COALESCE(c.ins,'{}')))
+      THEN RAISE EXCEPTION 'M3: INSERT divergente em %.%', c.t, r.col; END IF;
+      IF has_column_privilege('authenticated','public.'||c.t, r.col,'UPDATE') <> (r.col = ANY (COALESCE(c.upd,'{}')))
+      THEN RAISE EXCEPTION 'M3: UPDATE divergente em %.%', c.t, r.col; END IF;
+    END LOOP;
+    IF has_table_privilege('authenticated','public.'||c.t,'DELETE') <> (c.t='custom_roles')
+    THEN RAISE EXCEPTION 'M3: DELETE divergente em %', c.t; END IF;
+  END LOOP;
+
+  -- funções: conjunto exato por assinatura e EXECUTE efetivo
   FOR r IN SELECT p.oid, p.prosecdef, array_to_string(p.proconfig,',') cfg,
-                  p.proname||'('||pg_get_function_identity_arguments(p.oid)||')' sig, p.proname
+                  p.proname||'('||pg_get_function_identity_arguments(p.oid)||')' sig
            FROM pg_proc p WHERE p.pronamespace='public'::regnamespace LOOP
-    IF has_function_privilege('anon', r.oid, 'EXECUTE') OR has_function_privilege('public', r.oid, 'EXECUTE')
+    IF NOT EXISTS (SELECT 1 FROM _expf WHERE sig=r.sig) THEN RAISE EXCEPTION 'M3: função não prevista %', r.sig; END IF;
+    IF has_function_privilege('anon', r.oid,'EXECUTE') OR has_function_privilege('public', r.oid,'EXECUTE')
     THEN RAISE EXCEPTION 'M3: PUBLIC/anon executa %', r.sig; END IF;
+    IF has_function_privilege('authenticated', r.oid,'EXECUTE') <> (SELECT auth_exec FROM _expf WHERE sig=r.sig)
+    THEN RAISE EXCEPTION 'M3: EXECUTE divergente em %', r.sig; END IF;
     IF r.prosecdef AND COALESCE(r.cfg,'') NOT LIKE 'search_path=public%' THEN RAISE EXCEPTION 'M3: search_path em %', r.sig; END IF;
-    IF has_function_privilege('authenticated', r.oid, 'EXECUTE') <> (r.proname = ANY (ARRAY[
-      'my_is_owner','my_is_member','my_has_perm','my_staff_id','my_can_see_staff_agenda','my_client_in_business',
-      'create_owner_business','invite_business_member','claim_staff_invite','request_business_join',
-      'review_business_member','update_business_member','remove_business_member','reinvite_business_member',
-      'agenda_client_names','team_directory','create_availability_request','review_availability_request',
-      'cancel_availability_request','list_availability_requests']))
-    THEN RAISE EXCEPTION 'M3: EXECUTE de authenticated divergente em %', r.sig; END IF;
   END LOOP;
-  IF (SELECT count(*) FROM pg_proc WHERE pronamespace='public'::regnamespace) <> 33
-  THEN RAISE EXCEPTION 'M3: conjunto de funções divergente'; END IF;
-  -- triggers esperados em public
-  IF (SELECT array_agg(tgname::text ORDER BY tgname) FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
-      WHERE NOT t.tgisinternal AND c.relnamespace='public'::regnamespace) IS DISTINCT FROM ARRAY['custom_roles_guard','staff_members_guard']
+  IF EXISTS (SELECT sig FROM _expf EXCEPT SELECT p.proname||'('||pg_get_function_identity_arguments(p.oid)||')'
+             FROM pg_proc p WHERE p.pronamespace='public'::regnamespace)
+  THEN RAISE EXCEPTION 'M3: função esperada ausente'; END IF;
+
+  -- triggers em public
+  IF (SELECT array_agg(tgname::text ORDER BY tgname) FROM pg_trigger tg JOIN pg_class cl ON cl.oid=tg.tgrelid
+      WHERE NOT tg.tgisinternal AND cl.relnamespace='public'::regnamespace) IS DISTINCT FROM ARRAY['custom_roles_guard','staff_members_guard']
   THEN RAISE EXCEPTION 'M3: triggers divergentes'; END IF;
-  -- vínculos: nenhum profissional com a conta do dono; conta sempre igual à do vínculo
-  IF EXISTS (SELECT 1 FROM public.staff_members s JOIN public.businesses b ON b.id=s.business_id
-             LEFT JOIN public.business_members m ON m.id=s.member_id
-             WHERE s.user_id=b.user_id AND COALESCE(m.member_role,'')<>'owner')
+
+  -- vínculos: nenhum profissional ligado ao dono nem a vínculo owner; conta igual à do vínculo
+  IF EXISTS (SELECT 1 FROM public.staff_members s JOIN public.businesses b ON b.id=s.business_id WHERE s.user_id=b.user_id)
+  OR EXISTS (SELECT 1 FROM public.staff_members s JOIN public.business_members m ON m.id=s.member_id WHERE m.member_role='owner')
   OR EXISTS (SELECT 1 FROM public.staff_members s JOIN public.business_members m ON m.id=s.member_id
              WHERE s.user_id IS NOT NULL AND s.user_id IS DISTINCT FROM m.user_id)
+  OR EXISTS (SELECT 1 FROM public.staff_members s LEFT JOIN public.business_members m ON m.id=s.member_id
+             WHERE s.member_id IS NOT NULL AND (m.id IS NULL OR m.business_id<>s.business_id))
   THEN RAISE EXCEPTION 'M3: vínculo funcionário/conta inconsistente'; END IF;
+
   -- órfãos intactos
   IF (SELECT md5((to_jsonb(a)-'business_id')::text) FROM public.appointments a WHERE id='894c16ad-c9db-42c1-8f8a-1d17dc371e93') IS DISTINCT FROM '3b44880bf128dc4dca291ed192b1476b'
   OR (SELECT md5((to_jsonb(c)-'business_id')::text) FROM public.clients c WHERE id='8b719dff-7553-492d-aa36-14bd31e5c112') IS DISTINCT FROM 'dc7d3f065bbb8fbdb9388f7f610221eb'
@@ -1142,8 +1242,58 @@ DO $$ DECLARE r record; e text; t text; BEGIN
   OR EXISTS (SELECT 1 FROM public.services WHERE id='e0775298-f852-4269-98eb-87cb3cb42ecf' AND business_id IS NOT NULL)
   THEN RAISE EXCEPTION 'M3: órfão alterado'; END IF;
 END $$;
+
+-- 3.7.4 checagem FUNCIONAL dentro da migração: cada dono real vê exatamente a própria empresa
+--       (usa as contas existentes em businesses.user_id; nada é gravado; auth.users não é tocado)
+CREATE TEMP TABLE _truth ON COMMIT DROP AS
+  SELECT b.id AS biz, b.user_id AS owner,
+    (SELECT count(*) FROM public.appointments  WHERE business_id=b.id) AS apt,
+    (SELECT count(*) FROM public.clients       WHERE business_id=b.id) AS cli,
+    (SELECT count(*) FROM public.services      WHERE business_id=b.id) AS svc,
+    (SELECT count(*) FROM public.staff_members WHERE business_id=b.id) AS stf,
+    (SELECT count(*) FROM public.time_blocks   WHERE business_id=b.id) AS tb
+  FROM public.businesses b;
+CREATE TEMP TABLE _seen(owner uuid, apt bigint, cli bigint, svc bigint, stf bigint, tb bigint,
+                        other_biz bigint, orphans bigint) ON COMMIT DROP;
+GRANT INSERT ON _seen TO authenticated;
+DO $$ DECLARE r record; BEGIN
+  FOR r IN SELECT * FROM _truth LOOP
+    PERFORM set_config('request.jwt.claims', json_build_object('sub',r.owner,'role','authenticated')::text, true);
+    SET LOCAL ROLE authenticated;
+    INSERT INTO _seen VALUES (r.owner,
+      (SELECT count(*) FROM public.appointments), (SELECT count(*) FROM public.clients),
+      (SELECT count(*) FROM public.services),     (SELECT count(*) FROM public.staff_members),
+      (SELECT count(*) FROM public.time_blocks),
+      (SELECT count(*) FROM public.businesses WHERE user_id<>r.owner),
+      (SELECT count(*) FROM public.appointments WHERE business_id IS NULL)
+        + (SELECT count(*) FROM public.clients WHERE business_id IS NULL)
+        + (SELECT count(*) FROM public.services WHERE business_id IS NULL));
+    RESET ROLE;
+  END LOOP;
+  -- conta autenticada sem vínculo: nada visível
+  PERFORM set_config('request.jwt.claims', json_build_object('sub',gen_random_uuid(),'role','authenticated')::text, true);
+  SET LOCAL ROLE authenticated;
+  IF (SELECT count(*) FROM public.appointments)+(SELECT count(*) FROM public.clients)+(SELECT count(*) FROM public.services)
+     +(SELECT count(*) FROM public.staff_members)+(SELECT count(*) FROM public.businesses)+(SELECT count(*) FROM public.business_members)
+     +(SELECT count(*) FROM public.custom_roles)+(SELECT count(*) FROM public.time_blocks) <> 0
+  THEN RAISE EXCEPTION 'M3: conta sem vínculo enxerga dados'; END IF;
+  RESET ROLE;
+  -- comparação
+  IF EXISTS (SELECT 1 FROM _truth t JOIN _seen s USING (owner)
+             WHERE (t.apt,t.cli,t.svc,t.stf,t.tb) IS DISTINCT FROM (s.apt,s.cli,s.svc,s.stf,s.tb)
+                OR s.other_biz<>0 OR s.orphans<>0)
+  OR (SELECT count(*) FROM _seen) <> (SELECT count(*) FROM _truth)
+  THEN RAISE EXCEPTION 'M3: isolamento funcional falhou'; END IF;
+END $$;
+-- anon: acesso negado (o erro é esperado e capturado)
+DO $$ BEGIN
+  SET LOCAL ROLE anon;
+  BEGIN PERFORM 1 FROM public.appointments LIMIT 1; RAISE EXCEPTION 'M3: anon leu appointments';
+  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  RESET ROLE;
+END $$;
 ```
-O conjunto de 33 funções é: 6 antigas + 6 helpers públicos + 7 internas (`_role_exceeds_mine`, `_can_manage_member`, `_require_confirmed`, `_check_code`, `_guard_custom_roles`, `_expire_availability`, `_guard_staff_members`) + 14 RPCs. Esse número é recontado e confirmado na implementação, antes de aplicar.
+As funções esperadas estão listadas por assinatura completa em `_expf`; não há verificação por nome nem por contagem.
 
 ### M4 — obrigatoriedade de business_id (BLOQUEADA)
 ```sql
@@ -1179,7 +1329,9 @@ Por decisão sua, os 3 órfãos ficam como estão. Eles só ficam visíveis para
 - `src/routes/_authenticated/funcionarios.tsx`:
   - Convidar, editar, aprovar/recusar, remover e convidar novamente passam a usar as RPCs.
   - Lista de pedidos; leitura por `business_id`, não por `user_id`.
-- `src/routes/_authenticated/configuracoes.tsx`: remove o INSERT/DELETE direto de profissionais, que vai para a tela Funcionários. O botão de disponibilidade continua, via UPDATE de `is_available`.
+- `src/routes/_authenticated/configuracoes.tsx`: remove INSERT/DELETE direto de profissionais (vai para Funcionários). Disponibilidade: o próprio profissional usa `set_my_availability`; quem tem `manage_staff` usa o UPDATE de `is_available` permitido por coluna. Dados da empresa: UPDATE só das colunas liberadas (nunca `id`, `user_id`, `slug`, `access_code`).
+- Pedidos de folga: telas usam `list_availability_requests`, `create_availability_request`, `cancel_availability_request`, `review_availability_request`; a interface mostra como **Expirado** todo pedido com `effective_status='expirado'`.
+- `src/lib/permissions.ts`: `PERMISSION_DEFINITIONS` passa a ter as mesmas 9 chaves de `_permission_keys()`; teste de unidade compara a lista com a do SQL documentada.
 - `clientes.tsx`, `servicos.tsx`, `agenda.tsx`, `dashboard.tsx`:
   - Enviam `business_id` em toda criação.
   - Filtram por `business_id`.
@@ -1254,6 +1406,28 @@ Por decisão sua, os 3 órfãos ficam como estão. Eles só ficam visíveis para
 | T-ISO-1 | Owner B em todas as tabelas de A | SELECT 0 linhas; escrita negada |
 | T-ISO-2 | Owner B chama todas as RPCs com ids de A | `sem permissão` ou resposta uniforme |
 | T-TX-1 | Erro forçado após o 1º INSERT de `create_owner_business`, `invite`, `claim` e `review` | nenhuma linha parcial |
+| T-BIZ-1 | Owner faz UPDATE de `id`, `user_id`, `slug` ou `access_code` da própria empresa | negado (sem grant de coluna) |
+| T-BIZ-2 | Owner faz INSERT ou DELETE direto em `businesses` | negado |
+| T-BIZ-3 | Owner atualiza nome/telefone/horário | ok; Owner B atualizando A: 0 linhas |
+| T-STF-1 | Profissional com `member_id` inexistente (service_role) | erro "vínculo inexistente" |
+| T-STF-2 | `member_id` de outra empresa | erro "vínculo de outra empresa" |
+| T-STF-3 | `user_id` diferente do vínculo | erro "conta diferente da do vínculo" |
+| T-STF-4 | `user_id` = conta do dono, ou `member_id` de vínculo owner | erro |
+| T-STF-5 | P1 chama `set_my_availability` | só `is_available` de P1 muda |
+| T-STF-6 | P1 faz UPDATE direto de `is_available` (próprio ou de P2) | 0 linhas (sem `manage_staff`) |
+| T-STF-7 | Gerente altera `is_available` de P1 | ok; alterar `status`/`member_id`/`user_id` → negado |
+| T-STF-8 | Pendente/removido chama `set_my_availability` | `sem permissão` |
+| T-CR-7 | Cargo com `name`/`description` nulos ou sem alguma das 9 chaves | erro |
+| T-CR-8 | `_permission_keys()` e `PERMISSION_DEFINITIONS` do frontend | mesmas 9 chaves (teste SQL + teste de unidade) |
+| T-AR-8 | Conta com e-mail não confirmado ou profissional inativo cria pedido | negado |
+| T-AR-9 | Tipo inválido, datas invertidas, no passado ou > 365 dias | erro |
+| T-AR-10 | `list_availability_requests` como P1, P2, Gerente, Owner B | P1 só os próprios e `reviewed_by` nulo; Gerente todos com `reviewed_by`; Owner B `sem permissão` |
+| T-AR-11 | Pedido com `expires_at` no passado e ainda `pendente` | listagem devolve `effective_status='expirado'` e grava `expirado` |
+| T-AR-12 | CHECK de revisão: `aprovado` sem `reviewed_by` (service_role) | erro de constraint |
+| T-PRV-1 | `has_table_privilege('public',...)` / `has_function_privilege('public',...)` | aceitos (verificado no PostgreSQL 17.12) |
+| T-PRV-2 | Grant manual de SELECT a PUBLIC em uma tabela de teste antes da pós-checagem (cópia) | pós-checagem aborta via `aclexplode` |
+| T-PRV-3 | Função extra criada com assinatura diferente de uma esperada | pós-checagem aborta |
+| T-FUN-1 | Checagem funcional de M3 | cada dono real vê exatamente as contagens da própria empresa, 0 de outras, 0 órfãos; conta aleatória vê 0; anon recebe erro de permissão |
 | T-MIG-1 | M0 com uma coluna/constraint/índice/função/trigger alterado (cópia de teste) | aborta |
 | T-MIG-2 | Pós-checagem de M3 com uma política extra permissiva | aborta e desfaz M3 |
 | T-MIG-3 | R3 aplicado em cópia | nenhuma política de escrita em business_members; staff_members sem regra `auth.uid() = user_id` |
@@ -1272,14 +1446,15 @@ Por decisão sua, os 3 órfãos ficam como estão. Eles só ficam visíveis para
 | Etapa | Créditos |
 |---|---|
 | S0 snapshot + M1 (com M0) | 6–8 |
-| M2 (helpers, 14 RPCs, 2 triggers de proteção, constraints, grants) | 16–20 |
-| Testes de RPC (antes de F) | 6–8 |
-| F (frontend completo) | 14–20 |
+| M2 (helpers, 16 RPCs, triggers, constraints, grants) | 17–22 |
+| Testes de RPC (antes de F) | 7–9 |
+| F (frontend completo) | 15–21 |
 | M3a | 1–2 |
-| M3 (políticas, conta do funcionário, grants por coluna, pós-checagem) | 10–13 |
-| Testes de aceitação (incluindo concorrência) | 12–16 |
+| M3 (políticas, conta do funcionário, grants por coluna, pós-checagem estrutural e funcional) | 12–15 |
+| Testes de aceitação (incluindo concorrência e privilégios) | 14–18 |
 | M4 (quando liberada) | 1–2 |
-| **Total** | **~66–89** |
+| **Total** | **~73–97** |
+
 
 ## 11. Riscos que não puderam ser eliminados
 - Tentativas de código espalhadas por muitas contas confirmadas: o limite é por conta, e o IP não é confiável no banco.
