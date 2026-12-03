@@ -121,7 +121,6 @@ UPDATE public.custom_roles
          COALESCE((permissions->>'edit_agenda')::boolean,false));
 
 COMMENT ON COLUMN public.staff_members.user_id IS 'Conta da empresa (dono) que gerencia o registro; a conta do funcionário é member_id -> business_members.user_id';
-COMMENT ON COLUMN public.clients.business_id IS 'NULL = registro legado órfão, preservado até decisão';
 ```
 
 ### M2 — tentativas, helpers, RPCs e grants
