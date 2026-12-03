@@ -1,3 +1,126 @@
+# Auditoria consolidada da Etapa 1 — v7 (03/12/2026, 07:30 UTC)
+
+**Escopo da inspeção:** banco do projeto (schema, policies, funções, ACLs, privilégios padrão e dados relevantes), lidos com o usuário somente leitura do banco (`supabase_read_only_user`); código em `src/` (rotas, `lib`), na versão do commit `e2c417e`; plano v7 completo (abaixo) e auditoria das 07:16 (logo abaixo desta), tratada como histórica e revalidada aqui.
+
+**Confirmação: nenhuma alteração.** Não houve alteração no projeto, no banco, nos dados, nas policies, nos privilégios nem no Git. Só foram feitas consultas de leitura. O único arquivo gravado foi este plano.
+
+## A. Resumo executivo
+- **Estado:** a estrutura da v7 está correta, mas a ordem atual quebraria o app em funcionamento antes de F, e há decisões pendentes.
+- **Parecer: pronta após correções documentadas** (seção I). Não está pronta para aprovar a execução.
+- **Riscos impeditivos:**
+  - Revogações e restrições aplicadas antes de F (C1–C4).
+  - Ausência de RPC para trocar o código de acesso (C5).
+  - Upsert de empresa incompatível com M3 (C6).
+  - Privilégios padrão globais que concedem acesso automático a `anon` (C7).
+  - Testes de convite e de profissional sem contas reais (C8).
+
+## B. O que está correto (evidência atual)
+| Item | Evidência (fato observado em 07:30) |
+|---|---|
+| Órfãos preservados e identificáveis | hashes idênticos ao plano: `3b44880b…`, `dc7d3f06…`, `5ce7dea3…`; o agendamento órfão referencia o cliente e o serviço órfãos |
+| Banco igual ao pressuposto de M0 | 25 policies; 6 funções (`generate_business_code`, `handle_new_user_profile`, `has_business_permission`, `is_business_member`, `is_business_owner`, `validate_business_access_code`); 0 triggers em `public`; colunas novas de M1 ainda inexistentes; 14 agendamentos sem `business_id` |
+| Vínculos atuais | `business_members`: 4 `staff` (3 `pendente` sem conta: `144fbde7`, `c3a06dde`, `5eb0d81a`; 1 `ativo` sem conta: `b3529e8d`) e 2 `owner` ativos. `staff_members`: 4, cada um com `member_id` distinto |
+| Duplicidade conhecida | apenas `c3a06dde`/`5eb0d81a` (mesmo e-mail e empresa) |
+| Sem cruzamento entre empresas | 0 agendamentos com cliente, serviço ou profissional de outro dono; 0 `staff_services` cruzados |
+| Checagens de privilégio válidas no PostgreSQL 17.12 | `has_any_column_privilege(...,'SELECT,INSERT')` executou; `has_table_privilege('public',…)` e `has_function_privilege('public',…)` executaram |
+| Sem herança oculta | `pg_auth_members` vazio para `anon`, `authenticated` e `service_role` |
+| Objetos além de tabelas | 0 tabelas particionadas, 0 views/matviews, 0 sequências, 0 ACL por coluna em `public` |
+| Owner dos objetos | todas as tabelas e funções pertencem a `postgres` |
+| Executor pode assumir os papéis | `postgres` é membro de `authenticated` (fato); o papel efetivo da ferramenta de migração não foi confirmado (E1) |
+| Preenchimento de `business_id` determinístico | `businesses.user_id` UNIQUE (`businesses_user_id_key`) |
+| Semântica proposta de `staff_members.user_id` | os únicos usos de `staff_members.user_id` como dono são `funcionarios.tsx:121` (`.eq("user_id", user.id)`), `configuracoes.tsx:96` (INSERT com `user_id: user.id`) e a policy `Users manage own staff`; os três são substituídos em F/M3. `DROP NOT NULL` é necessário porque convites existem sem conta; os 4 registros atuais têm todos `user_id` = dono e nenhuma conta de funcionário, e M3 os zera de forma determinística |
+
+## C. Erros, riscos e contradições
+| # | Nível | Evidência | Problema |
+|---|---|---|---|
+| C1 | Crítico | `auth.tsx:116,166,238`; `funcionarios.tsx:163`; `permissions.ts:121,137` chamam `generate_business_code`/`validate_business_access_code` | M2 revoga o EXECUTE delas, e o cadastro e a geração de código param antes de F |
+| C2 | Alto | `permissions.ts:3` (8 chaves) e `parsePermissions` descartam `view_all_agenda` | o trigger `custom_roles_guard` em M2 exige 9 chaves, e a tela de cargos falha antes de F |
+| C3 | Alto | `funcionarios.tsx:262-269` grava `status='inativo'`; `auth.tsx:265` lê `inativo` | as CHECKs de M1 não aceitam `inativo` |
+| C4 | Alto | `business_members.status` atual `ativo` sem conta (`b3529e8d`) | `business_members_account_chk` em M1 depende do saneamento da mesma migração; correto, mas o frontend antigo pode recriar o caso até F (`funcionarios.tsx` salva vínculo) |
+| C5 | Crítico | `funcionarios.tsx:163-167` grava `businesses.access_code` direto | M3 retira o UPDATE dessa coluna e não há RPC substituta na v7 |
+| C6 | Alto | `configuracoes.tsx:83` usa `upsert(…, {onConflict:'user_id'})` | o upsert exige INSERT, que M3 revoga, então salvar a empresa falha |
+| C7 | Crítico | `pg_default_acl`: `postgres` e `supabase_admin` concedem `arwdDxtm` (tabelas), `rwU` (sequências) e `X` (funções) a `anon`/`authenticated` em escopo global | o `ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE…` da v7 não anula esses defaults globais, então todo objeto novo nasce acessível a `anon` |
+| C8 | Alto | 0 contas de funcionário; `claim` exige `email_confirmed_at` | os testes de convite, concorrência, agenda de profissional e folgas não são executáveis sem contas reais confirmadas |
+| C9 | Médio | pós-checagem com `LIKE 'search_path=public%'` | aceitaria schemas adicionais |
+| C10 | Médio | empresa `2b7df131` sem vínculo `owner` | o acesso funciona por `businesses.user_id`, mas `team_directory` e a lista da equipe omitem o Owner |
+| C11 | Médio | `funcionarios.tsx:183` grava `require_staff_approval` | pela policy mantida, só o Owner consegue; um Gerente recebe 0 linhas sem erro |
+| C12 | Médio | dashboard e agenda embutem `clients(name, phone)` (`dashboard.tsx:37`, `agenda.tsx:147`) | depois de M3, o Profissional recebe `null` nesse embed; é preciso trocar por `agenda_client_names` |
+| C13 | Médio | checagem de WITH CHECK com condição redundante | não detecta UPDATE/ALL sem WITH CHECK, mas o comportamento padrão (usar USING) é aceitável e precisa ficar documentado |
+| C14 | Baixo | pós-checagem limitada a `relkind='r'` | hoje não há outros tipos, mas objetos futuros ficariam de fora |
+| C15 | Baixo | sem tela que use `availability_requests` | as RPCs só podem ser testadas por SQL; a tela pode ficar fora de F sem afetar a segurança |
+| C16 | Médio | rate limit por UID | adequado para a Etapa 1; tentativas distribuídas entre várias contas ficam como risco residual (alerta global é etapa posterior) |
+
+## D. Correções necessárias no plano (antes do Build)
+| # | Onde | Mudança | Motivo |
+|---|---|---|---|
+| D1 | M2 → M3a | mover `REVOKE` de `generate_business_code` e `validate_business_access_code` | C1 |
+| D2 | M2 → M3 | mover `CREATE TRIGGER custom_roles_guard` | C2 |
+| D3 | M1 → M3 | mover `business_members_status_chk`, `business_members_account_chk`, `staff_members_status_chk` e os novos defaults de status; em M3, antes das CHECKs, refazer o saneamento de "ativo sem conta" e mapear `inativo` conforme H2 | C3, C4 |
+| D4 | M2 | nova RPC `regenerate_access_code(_biz uuid) RETURNS text`: exige `my_is_owner`, chama `generate_business_code()` dentro da função, trata `unique_violation` com nova tentativa, faz REVOKE de PUBLIC/anon, GRANT a `authenticated` e entra em `_expf`. Testes T-BIZ-4 (Owner ok) e T-BIZ-5 (Gerente/Owner B negados) | C5 |
+| D5 | F | `configuracoes.tsx` passa de upsert para `update().eq('id', businessId)` com as colunas liberadas | C6 |
+| D6 | M2 | remover a linha `ALTER DEFAULT PRIVILEGES…` e manter REVOKE explícito para cada função e tabela criada (incluindo `access_code_attempts`); a pós-checagem via `aclexplode` confirma | C7 |
+| D7 | V2 | separar os testes em: (a) SQL controlado com `request.jwt.claims` usando as contas reais dos donos; (b) contas de teste reais confirmadas (H3); (c) navegador | C8 |
+| D8 | pós-checagens M2/M3 | `search_path` em comparação exata com `{'search_path=public, pg_temp'}` para as funções novas e `{'search_path=public'}` para as 6 antigas | C9 |
+| D9 | M1 (se H1 aprovada) | inserir o vínculo `owner` faltante a partir de `businesses`/`profiles`, com pré-checagem que espera exatamente 1 empresa sem owner | C10 |
+| D10 | M3.0 | abortar se `pg_has_role(current_user,'authenticated','MEMBER')` ou `pg_has_role(current_user,'anon','MEMBER')` for falso | E1 |
+| D11 | pós-checagem M3 | cobrir `relkind IN ('r','p','v','m','S')`, incluindo `USAGE/SELECT/UPDATE` em sequências | C14 |
+| D12 | F | agenda e dashboard usam `agenda_client_names`; `parsePermissions` e `PERMISSION_DEFINITIONS` com 9 chaves | C2, C12 |
+| D13 | pós-checagem M3 | WITH CHECK obrigatório em INSERT; em UPDATE/ALL, documentar o uso de USING como fallback | C13 |
+
+## E. Verificações que ainda faltam
+| # | O que falta | Por quê | Como verificar |
+|---|---|---|---|
+| E1 | papel efetivo da ferramenta de migração | não pode ser lido sem executar uma migração | primeiro comando de M3 (D10), que aborta sem alterar nada |
+| E2 | comportamento real das policies novas | elas ainda não existem | checagem funcional de M3 + V2 |
+| E3 | concorrência de claim e de rate limit | exige conexões paralelas com COMMIT | V2 com contas de teste (H3) |
+| E4 | fluxo de e-mail confirmado | exige caixas de e-mail reais | V2 (H3) |
+| E5 | publicação | o app não está publicado; se for publicado antes de F, M3a quebra a versão publicada | conferir antes de M3a |
+
+## F. Sequência segura revisada
+| Fase | Pré-requisitos / entrada | Conteúdo | Saída |
+|---|---|---|---|
+| S0 | sua aprovação | snapshot por leitura (policies, ACLs, linhas de vínculo, hashes) | hashes iguais aos do plano |
+| M0/M1 | S0 | estrutura aditiva, deduplicação, backfill, `view_all_agenda`, vínculo owner (D9); **sem CHECKs de status** | pós-checagem M1 verde; app atual funcionando |
+| M2 | M1 | helpers, RPCs (+ D4), sem trigger de cargos, sem as 2 revogações | pós-checagem M2 verde; app atual funcionando |
+| F | M2 | frontend completo (seção E da auditoria das 07:16 + D5, D12), uma única entrega | build OK |
+| V1 | F | navegador com as policies ainda antigas: Owner cria empresa, convida, edita, troca o código, salva configurações | todos os fluxos ok |
+| M3a | V1 verde | DROP das escritas em `business_members` + D1 | pós-checagem M3a verde |
+| M3 | M3a | D10 → CHECKs (D3) → trigger (D2) → conta do funcionário → policies → grants → pós-checagens estruturais e funcionais | tudo verde, senão desfaz |
+| V2 | M3 + contas de teste | script SQL + navegador | critérios de aceite |
+| M4 | decisão sobre os órfãos | bloqueada | — |
+
+## G. Créditos estimados (não são garantia; nada foi consumido ainda nesta etapa)
+| Fase | Atividades | Mín | Provável | Máx | Dependências | Risco de retrabalho |
+|---|---|---:|---:|---:|---|---|
+| S0+M0/M1 | snapshot, M1 | 4 | 5 | 6 | aprovação | baixo |
+| M2 | 16 RPCs + `regenerate_access_code` + grants | 13 | 15 | 18 | M1 | médio (ajuste de assinatura) |
+| F | 9 arquivos | 12 | 14 | 17 | M2 | médio |
+| V1 | navegador | 2 | 3 | 4 | F | baixo |
+| M3a | DROPs/REVOKEs | 1 | 1 | 2 | V1 | baixo |
+| M3 | CHECKs, trigger, policies, grants, pós-checagens | 9 | 11 | 13 | M3a | **alto** (a pós-checagem pode abortar e exigir ajuste) |
+| V2 | script SQL + navegador | 9 | 11 | 14 | M3, contas de teste | médio |
+| **Total** | | **50** | **60** | **74** | | |
+| M4 (futuro) | NOT NULL | 1 | 1 | 2 | decisão sobre os órfãos | baixo |
+
+**Orçamento de 65 + 5 de reserva:** a estimativa provável (~60) cabe, mas a máxima (~74) ultrapassa o total de 70. O maior risco é M3 abortar na pós-checagem e precisar de nova rodada. Para reduzir esse risco:
+- Incorporar D1–D13 ao plano antes do Build, sem gerar o plano inteiro de novo.
+- Fazer F numa única entrega.
+- Manter a tela de pedidos de folga fora do escopo.
+- Ter as contas de teste prontas antes de V2.
+
+## H. Decisões que dependem de você
+1. Criar o vínculo `owner` que falta na empresa `2b7df131` (D9).
+2. `inativo`: mapear para `removido` (só volta por reconvite) ou criar `suspenso`, reversível pelo responsável.
+3. Contas de teste reais e confirmadas (3–4 e-mails) para V2, ou aceitar formalmente os testes reduzidos.
+4. Owner com perfil de profissional: continua proibido nesta etapa?
+5. `require_staff_approval` e dados da empresa: só Owner ou também `manage_settings`.
+6. Os 3 órfãos: preservados; o tratamento individual fica para depois, com M4 bloqueada.
+
+## I. Parecer final
+**2 — Pronta após correções documentadas.** Antes da aprovação, é preciso incorporar D1–D13 e registrar as decisões H1–H5 (H6 já está decidida). Em seguida, o plano pode ser aprovado para execução, começando por S0. Nada foi iniciado.
+
+---
+
 # Auditoria técnica final da versão 7 (somente leitura)
 
 Nenhum arquivo do projeto, dado, tabela, política, função ou privilégio foi alterado. Todas as consultas foram de leitura, feitas com o usuário somente leitura do banco (`supabase_read_only_user`). A versão 7 do plano continua abaixo desta auditoria, sem alterações.
