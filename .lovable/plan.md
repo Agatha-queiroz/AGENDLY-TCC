@@ -644,12 +644,7 @@ SQL com `SET LOCAL role authenticated` + `request.jwt.claims` e ROLLBACK, e no n
 | T-TX-1 | Erro forçado no meio de `review_business_member` / `create_owner_business` | nenhuma linha parcial |
 | T-MIG-1 | Pré e pós-checagens de M1/M3/M4 | abortam com dados divergentes (testado em transação com ROLLBACK) |
 
-Critérios de aceite:
-- Todos os testes passam.
-- O linter de segurança não aponta alertas novos.
-- `bunx vitest run` passa.
-- Zero duplicidades nos índices únicos.
-- Os 3 órfãos continuam intactos.
+Aceite: todos os testes passam, linter sem alertas novos, `bunx vitest run` verde, 0 duplicidades, 3 órfãos intactos.
 
 ## 7. Créditos estimados
 | Item | Créditos |
