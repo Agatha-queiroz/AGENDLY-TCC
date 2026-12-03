@@ -55,17 +55,25 @@
 
 ## 3. Sequência de execução e reversão
 ```text
-0  Snapshot: SELECT de pg_policies, grants e linhas afetadas → relatório
-M1 Estrutura aditiva + saneamento (com pré-checagens que abortam)
-M2 Tabela de tentativas, helpers novos, RPCs, grants individuais
-F1 Frontend passa a usar as RPCs (cadastro, convite, aprovação, edição de membro)
-M3 Uma transação: drop de TODAS as políticas listadas + criação das novas + revokes + pós-checagem
-F2 Telas enviam business_id explicitamente
-M4 NOT NULL — somente após sua decisão sobre os 3 órfãos
+0   Snapshot: pg_policies, grants de tabela/coluna/função, linhas afetadas → relatório
+M1  M0 (pré-checagem) + estrutura aditiva + saneamento + pós-checagem
+M2  Tabela de tentativas, helpers, RPCs, triggers, constraints, grants individuais
+M3a DROP das 3 políticas de escrita de business_members + REVOKE (brecha fechada)
+F1  Frontend: cadastro, claim, convites, aprovação, edição de membro (minutos após M3a)
+M3  Troca de todas as políticas + grants por coluna + pós-checagem completa
+F2  Telas enviam business_id; agenda própria/total; agenda_client_names
+──  M4 BLOQUEADA até decisão expressa sobre os 3 órfãos
 ```
-- A brecha já existe hoje, e M1 e M2 não a ampliam. Para não manter a janela aberta, M3 é aplicada imediatamente após F1, na mesma sessão. Alternativa mais restrita: aplicar só `DROP POLICY "Owners and managers can insert members"` logo depois de M2; o cadastro de funcionário fica indisponível até F1 (alguns minutos).
-- Cada migração roda em uma transação: se der erro, nada é aplicado.
-- Reversão: R3 recria as políticas do snapshot (o INSERT vulnerável é trocado por um só com `manage_staff`); R2 remove RPCs, helpers e a tabela de tentativas (só antes de M3 ou após R3); R1 mantém as colunas aditivas e restaura status pelo snapshot; M4 volta com `DROP NOT NULL`.
+M1–M3 não dependem de M4: as políticas comparam `business_id` com a empresa do usuário, e linhas com `business_id` nulo simplesmente não aparecem para ninguém.
+
+| Etapa | Se falhar | Reversão após aplicada |
+|---|---|---|
+| M1 | nada aplicado (transação) | colunas/índices ficam (aditivos); status `removido`/`inativo` voltam a `pendente` pelo snapshot; `view_all_agenda` removido com `permissions - 'view_all_agenda'` |
+| M2 | nada aplicado | `DROP TRIGGER custom_roles_guard`, `DROP FUNCTION` das novas, `DROP TABLE access_code_attempts`, `DROP CONSTRAINT` de availability_requests; só antes de M3 ou após R3 |
+| M3a | nada aplicado | R3a: política de INSERT apenas com `manage_staff` (nunca a original) |
+| F1 | código anterior restaurado pelo histórico | — |
+| M3 | nada aplicado (pós-checagem aborta) | R3: recria as políticas do snapshot exceto as 3 de escrita de business_members; restaura grants de tabela |
+| M4 | aborta com órfãos | `DROP NOT NULL` |
 
 ## 4. SQL
 
@@ -905,6 +913,23 @@ SQL com `SET LOCAL role authenticated` + `request.jwt.claims` e ROLLBACK, e no n
 | T-ISO-1 | Owner B lê ou altera dados de A (todas as tabelas) | 0 linhas / negado |
 | T-ISO-2 | Owner B chama RPCs com ids de A | `sem permissão` |
 | T-TX-1 | Erro forçado no meio de `review_business_member` / `create_owner_business` | nenhuma linha parcial |
+| T-CR-1 | Gerente altera `business_id` ou `is_system` de um cargo | negado (sem grant de coluna e trigger) |
+| T-CR-2 | Gerente edita cargo de sistema | negado; Owner consegue |
+| T-CR-3 | Gerente cria cargo com `manage_settings` (que não tem) | negado |
+| T-CR-4 | Usuário com `manage_staff` em A e B altera cargo de B usando sessão de A | só afeta linhas da empresa em que tem a permissão |
+| T-CR-5 | Excluir cargo de sistema ou em uso | negado |
+| T-BM-3 | Gerente troca o próprio cargo | negado |
+| T-AR-1 | P1 cria pedido para P2 ou já aprovado | negado |
+| T-AR-2 | UPDATE direto em availability_requests | negado |
+| T-AR-3 | Gerente aprova; segunda aprovação | `aprovado`; depois `pedido já analisado` |
+| T-AR-4 | P1 tenta aprovar/cancelar pedido de outro | negado; P1 cancela o próprio pendente |
+| T-AR-5 | Pedido vencido | revisão retorna `expirado` |
+| T-SEC-4 | 10 chamadas paralelas com código errado (mesma conta) | exatamente 5 falhas registradas antes do bloqueio |
+| T-SEC-5 | Código fora do alfabeto (com I/O) | `codigo_invalido` |
+| T-AG-5 | P1 consulta agendamentos sem profissional | 0 linhas; Gerente vê os 7 |
+| T-AG-6 | `agenda_client_names` para P1 e Gerente | mesmo conjunto que as linhas visíveis da agenda de cada um |
+| T-ORF-1 | Após M1–M3 | 3 órfãos idênticos ao snapshot |
+| T-M3A-1 | Após M3a, INSERT/UPDATE/DELETE direto em business_members | negado para todos |
 | T-MIG-1 | Checagens de M1/M3/M4 | abortam com dados divergentes |
 
 Aceite: todos os testes passam, linter sem alertas novos, `bunx vitest run` verde, 0 duplicidades, 3 órfãos intactos.
@@ -912,14 +937,15 @@ Aceite: todos os testes passam, linter sem alertas novos, `bunx vitest run` verd
 ## 7. Créditos estimados
 | Item | Créditos |
 |---|---|
-| Snapshot + M1 | 4–6 |
-| M2 (tabela, helpers, 11 RPCs, grants) | 12–16 |
-| F1 (cadastro, claim, convites, aprovação) | 10–14 |
-| M3 (32 políticas + revokes + pós-checagem) | 8–11 |
-| F2 (business_id, agenda própria/total, clientes) | 8–12 |
-| M4 | 1–2 |
-| Testes de aceitação | 8–12 |
-| **Total** | **~51–73** |
+| Snapshot + M0/M1 | 5–7 |
+| M2 (helpers, 14 RPCs, trigger, constraints, grants) | 14–18 |
+| M3a | 1–2 |
+| F1 | 10–14 |
+| M3 (29 políticas + grants por coluna + pós-checagem) | 9–12 |
+| F2 | 8–12 |
+| Testes de aceitação | 10–14 |
+| M4 (quando liberada) | 1–2 |
+| **Total** | **~58–81** |
 
 ## 8. Riscos residuais
 - Quem acerta um código válido vê o nome da empresa (mitigado por limite de tentativas e e-mail confirmado).
@@ -927,8 +953,16 @@ Aceite: todos os testes passam, linter sem alertas novos, `bunx vitest run` verd
 - Chaves antigas com CASCADE (ex.: appointments → clients) ficam para etapa futura.
 - Conflitos de horário: Etapa 2.
 
-## 9. Dependem de decisão sua
-1. Dar `view_all_agenda` a todo cargo que já tenha `edit_agenda` (proposto), ou definir cargo a cargo.
-2. Destino dos 3 órfãos: arquivar, associar manualmente ou manter. M4 só roda depois dessa decisão.
-3. Ordem de fechamento da brecha: M3 logo após F1 (proposto) ou o DROP isolado antes de F1.
-4. Limites de tentativas: 5 em 15 minutos e 20 em 24 horas (proposto).
+## 9. Pendente após M3
+- F2 completo (telas enviando `business_id`) e testes no navegador.
+- M4 (NOT NULL), bloqueada até sua decisão sobre os 3 órfãos.
+- Conflitos de horário, feriados bloqueando agenda e botão Ocupado (Etapa 2/3).
+- Revisão das chaves antigas com `ON DELETE CASCADE`.
+- Alerta de tentativas distribuídas de código.
+- Tela para pedidos de folga usando as novas RPCs.
+
+## 10. Dependem de decisão sua
+1. Destino dos 3 órfãos (arquivar, associar manualmente com indicação sua, ou manter).
+2. Confirmar `view_all_agenda` só para Gerente e Recepcionista (proposto).
+3. Confirmar M3a antes de F1 (proposto) e a indisponibilidade de alguns minutos.
+4. Confirmar limites de 5 falhas/15 min e 20/24 h.
