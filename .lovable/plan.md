@@ -1,3 +1,171 @@
+# Bloco 1 — Preparação de C5 e C7 (03/12/2026, 07:39 UTC)
+
+**Nenhuma alteração foi realizada.** Só houve leitura no banco e no código. Nenhuma migration, nenhum grant e nenhum dado foi alterado, e o Git ficou intacto. O único arquivo gravado foi este plano.
+
+## 1. Snapshot do estado atual
+| Item | Fato observado |
+|---|---|
+| Projeto / ambiente | AGENDLy; branch de edição `edit/ast-RHNDGBCP`, commit `534ecd2` (03/12 07:32); app **não publicado** |
+| Banco | uma única instância do Lovable Cloud atende o preview e a futura versão publicada |
+| Funções em `public` | 6, todas SECURITY DEFINER com `search_path=public`, ACL `{=X, anon=X, authenticated=X, service_role=X}` (PUBLIC e anon podem executar) |
+| `my_is_owner` | **não existe**; existe só `is_business_owner(_user_id, _business_id)`, que aceita qualquer UID |
+| `regenerate_access_code` | **não existe** (nem parcial) |
+| Tabelas (14) | ACL `anon=arwdDxtm` e `authenticated=arwdDxtm` em todas; RLS ativo; 0 ACL por coluna; 0 views/sequências |
+| Privilégios padrão | `postgres` e `supabase_admin` com **escopo no schema `public`**: tabelas `arwdDxtm`, sequências `rwU` e funções `X` para anon/authenticated/service_role |
+| Códigos | 3 empresas, 3 códigos distintos, 0 nulos; índice UNIQUE `businesses_access_code_idx` |
+
+Chamadas do frontend ligadas a códigos:
+| Arquivo:linha | Chamada | Contexto |
+|---|---|---|
+| `auth.tsx:116` | `rpc generate_business_code` | depois do cadastro do Owner com sessão; tem fallback `Math.random` no cliente (inseguro) |
+| `auth.tsx:166` | `rpc validate_business_access_code` | **antes do cadastro do funcionário, ainda sem sessão (anon)** |
+| `auth.tsx:238` | `rpc validate_business_access_code` | login do funcionário |
+| `funcionarios.tsx:163-167` | `generate_business_code` + `update businesses.access_code` | botão de regenerar o código (C5) |
+| `permissions.ts:121-125, 137-149` | `generate_business_code` + update/insert | criação ou preenchimento da empresa |
+
+## 2. Diferenças em relação à auditoria consolidada das 07:30
+- **C7 corrigido:** os privilégios padrão estão definidos **no schema `public`**, não globalmente. Por isso, `ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public REVOKE …` **funciona** para objetos criados por `postgres`, mas não para os de `supabase_admin` (o executor não é esse papel). A recomendação D6 muda: aplicar o ALTER para `postgres` **e** manter o REVOKE explícito por objeto.
+- **Nova dependência de C1:** `validate_business_access_code` é chamada como **anon** (`auth.tsx:166`). Revogar o EXECUTE de anon antes de F quebra o cadastro de funcionários.
+- **`my_is_owner` não existe.** Ele só nasceria em M2, então C5 precisa criar um helper próprio.
+- Fora isso, o banco segue igual à auditoria das 07:30: mesmas funções, ACLs e códigos.
+
+## 3. SQL proposto — C5 (migration `b1_regenerate_access_code`)
+```sql
+-- Pré-checagens
+DO $$ BEGIN
+  IF to_regprocedure('public.regenerate_access_code(uuid)') IS NOT NULL THEN RAISE EXCEPTION 'já existe'; END IF;
+  IF to_regprocedure('public.generate_business_code()') IS NULL THEN RAISE EXCEPTION 'generate_business_code ausente'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname='public' AND indexname='businesses_access_code_idx') THEN RAISE EXCEPTION 'índice UNIQUE ausente'; END IF;
+END $$;
+
+CREATE OR REPLACE FUNCTION public.my_is_owner(_biz uuid)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
+  SELECT auth.uid() IS NOT NULL AND (
+    EXISTS (SELECT 1 FROM public.businesses WHERE id=_biz AND user_id=auth.uid())
+    OR EXISTS (SELECT 1 FROM public.business_members WHERE business_id=_biz AND user_id=auth.uid()
+               AND member_role='owner' AND status='ativo'));
+$$;
+
+CREATE FUNCTION public.regenerate_access_code(_biz uuid)
+RETURNS text LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp AS $$
+DECLARE _code text; _try int := 0;
+BEGIN
+  IF auth.uid() IS NULL OR NOT public.my_is_owner(_biz) THEN
+    RAISE EXCEPTION 'not_authorized' USING ERRCODE='42501';
+  END IF;
+  PERFORM 1 FROM public.businesses WHERE id=_biz FOR UPDATE;
+  LOOP
+    _try := _try + 1;
+    _code := public.generate_business_code();
+    BEGIN
+      UPDATE public.businesses SET access_code=_code, updated_at=now() WHERE id=_biz;
+      RETURN _code;
+    EXCEPTION WHEN unique_violation THEN
+      IF _try >= 5 THEN RAISE EXCEPTION 'code_generation_failed' USING ERRCODE='P0001'; END IF;
+    END;
+  END LOOP;
+END $$;
+
+REVOKE ALL ON FUNCTION public.my_is_owner(uuid) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.regenerate_access_code(uuid) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.my_is_owner(uuid) TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.regenerate_access_code(uuid) TO authenticated, service_role;
+
+-- Pós-checagem
+DO $$ DECLARE f text; BEGIN
+  FOREACH f IN ARRAY ARRAY['public.my_is_owner(uuid)','public.regenerate_access_code(uuid)'] LOOP
+    IF has_function_privilege('anon', f, 'EXECUTE') OR has_function_privilege('public', f, 'EXECUTE') THEN RAISE EXCEPTION '% exposta', f; END IF;
+    IF NOT has_function_privilege('authenticated', f, 'EXECUTE') THEN RAISE EXCEPTION '% sem grant', f; END IF;
+    IF (SELECT proconfig FROM pg_proc WHERE oid=f::regprocedure) IS DISTINCT FROM ARRAY['search_path=public, pg_temp'] THEN RAISE EXCEPTION '% search_path', f; END IF;
+  END LOOP;
+END $$;
+```
+Justificativa dos privilégios:
+- `authenticated` precisa chamar as funções.
+- `service_role` serve para administração.
+- PUBLIC e anon ficam sem acesso.
+- A autorização real está dentro da função, via `auth.uid()`.
+- `FOR UPDATE` serializa duas regenerações simultâneas.
+- São no máximo 5 tentativas; com 32^6 ≈ 1 bilhão de combinações, colisão é improvável.
+
+## 4. SQL proposto — C7 (migration `b1_default_privileges`), somente o que é seguro agora
+```sql
+-- Pré-checagem: executor é postgres (dono dos objetos)
+DO $$ BEGIN IF current_user <> 'postgres' THEN RAISE EXCEPTION 'executor inesperado: %', current_user; END IF; END $$;
+
+-- Objetos futuros criados por postgres deixam de nascer abertos
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC, anon;
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public REVOKE ALL ON TABLES FROM anon;
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public REVOKE ALL ON SEQUENCES FROM anon;
+
+-- Funções existentes sem uso anônimo
+REVOKE EXECUTE ON FUNCTION public.has_business_permission(uuid,uuid,text), public.is_business_member(uuid,uuid),
+  public.is_business_owner(uuid,uuid), public.handle_new_user_profile(), public.generate_business_code() FROM PUBLIC, anon;
+-- validate_business_access_code: anon MANTIDO até F (auth.tsx:166)
+
+-- Tabelas: anon não tem nenhuma policy → remover privilégios de escrita/estrutura
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON ALL TABLES IN SCHEMA public FROM anon;
+REVOKE TRUNCATE, REFERENCES, TRIGGER ON ALL TABLES IN SCHEMA public FROM authenticated;
+
+-- Pós-checagem
+DO $$ DECLARE r record; BEGIN
+  FOR r IN SELECT c.oid::regclass t FROM pg_class c WHERE relnamespace='public'::regnamespace AND relkind IN ('r','p','v','m') LOOP
+    IF has_table_privilege('anon', r.t, 'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') THEN RAISE EXCEPTION 'anon escreve em %', r.t; END IF;
+    IF has_table_privilege('authenticated', r.t, 'TRUNCATE') THEN RAISE EXCEPTION 'truncate em %', r.t; END IF;
+  END LOOP;
+  IF has_function_privilege('anon','public.generate_business_code()','EXECUTE') THEN RAISE EXCEPTION 'generate exposta'; END IF;
+  IF NOT has_function_privilege('anon','public.validate_business_access_code(text)','EXECUTE') THEN RAISE EXCEPTION 'validate quebrada'; END IF;
+  IF EXISTS (SELECT 1 FROM pg_default_acl d, aclexplode(d.defaclacl) a
+             WHERE d.defaclrole='postgres'::regrole AND d.defaclnamespace='public'::regnamespace
+               AND a.grantee IN (0,'anon'::regrole) AND (d.defaclobjtype='f' OR a.privilege_type<>'')) THEN
+    RAISE EXCEPTION 'default acl de postgres ainda concede a anon/PUBLIC'; END IF;
+END $$;
+```
+Justificativa das escolhas:
+- `SELECT` de anon nas tabelas fica para M3: RLS já devolve 0 linhas, porque nenhuma policy cobre anon.
+- `authenticated` mantém `SELECT/INSERT/UPDATE/DELETE` até M3, porque o frontend atual escreve direto nas tabelas.
+- `generate_business_code` é chamada só por usuários já autenticados (`auth.tsx:116` tem sessão), então revogar o acesso de anon é seguro.
+- `supabase_admin` mantém seus privilégios padrão; isso fica documentado como risco residual.
+
+## 5. Testes
+| # | Tipo | Caso | Esperado |
+|---|---|---|---|
+| T1 | SQL com `request.jwt.claims` do dono A | `regenerate_access_code(empresa A)` | novo código, diferente do anterior, UNIQUE mantido |
+| T2 | SQL, dono B | `regenerate_access_code(empresa A)` | `42501`, código de A inalterado |
+| T3 | SQL, `SET ROLE anon` | chamar a RPC | permission denied |
+| T4 | SQL, sem claims | chamar a RPC | `not_authorized` |
+| T5 | navegador | cadastro de funcionário com código válido, sem sessão | continua funcionando |
+| T6 | navegador | Owner cria a empresa, loga, acessa Funcionários | funcionando |
+| T7 | SQL, anon | `INSERT` em clients | permission denied |
+
+Os testes T1, T2 e T4 rodam dentro de uma transação com ROLLBACK e não deixam rastro. T3 depende de o executor poder assumir `anon`; isso precisa ser confirmado na execução e, se não puder, fica como pendente.
+
+## 6. Rollback e limitações
+- C5: `DROP FUNCTION regenerate_access_code(uuid), my_is_owner(uuid)`. Um código já regenerado não volta ao anterior; isso é aceitável.
+- C7: `GRANT` dos mesmos privilégios de volta e `ALTER DEFAULT PRIVILEGES … GRANT`. O rollback é completo, porque o estado anterior está registrado neste snapshot.
+
+## 7. Frontend a ajustar depois (fase F), sem mexer agora
+- `funcionarios.tsx:163-167`: passa a usar `rpc("regenerate_access_code", {_biz})`.
+- `auth.tsx:116-119`: remover o fallback `Math.random` (o código passa a vir só do banco).
+- `permissions.ts:121-149`: criação da empresa via RPC (M2/F).
+
+## 8. Riscos e critérios de aprovação
+- **Risco:** algum fluxo anônimo desconhecido que escreva em tabelas. Pela busca, não há nenhum (a página inicial não consulta o banco). Mesmo assim, o teste T5 precisa passar.
+- **Risco:** a pós-checagem do privilégio padrão pode falhar se o Lovable Cloud recriar ACLs. Nesse caso, a migration aborta e nada é aplicado.
+- **Critério de aprovação:** pós-checagens verdes e T1–T7 aprovados (ou T3 registrado como pendente).
+
+## 9. Créditos estimados (não é garantia)
+| Item | Mín | Provável | Máx |
+|---|---:|---:|---:|
+| Migration C5 + testes T1–T4 | 2 | 3 | 4 |
+| Migration C7 + T7 | 2 | 2 | 3 |
+| Navegador T5–T6 | 1 | 2 | 3 |
+| **Total** | **5** | **7** | **10** |
+
+Isso cabe no orçamento de 65 créditos; corresponde a parte de M2/M3a, que no total sobe +1 com o C7 antecipado.
+
+---
+
 # Auditoria consolidada da Etapa 1 — v7 (03/12/2026, 07:30 UTC)
 
 **Escopo da inspeção:** banco do projeto (schema, policies, funções, ACLs, privilégios padrão e dados relevantes), lidos com o usuário somente leitura do banco (`supabase_read_only_user`); código em `src/` (rotas, `lib`), na versão do commit `e2c417e`; plano v7 completo (abaixo) e auditoria das 07:16 (logo abaixo desta), tratada como histórica e revalidada aqui.
