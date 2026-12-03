@@ -40,11 +40,7 @@ M4 NOT NULL — somente após sua decisão sobre os 3 órfãos
 ```
 - A brecha já existe hoje, e M1 e M2 não a ampliam. Para não manter a janela aberta, M3 é aplicada imediatamente após F1, na mesma sessão. Alternativa mais restrita: aplicar só `DROP POLICY "Owners and managers can insert members"` logo depois de M2; o cadastro de funcionário fica indisponível até F1 (alguns minutos).
 - Cada migração roda em uma transação: se der erro, nada é aplicado.
-- Reversão por migração inversa:
-  - R3 recria as políticas antigas a partir do snapshot, exceto a política de INSERT vulnerável. No lugar dela entra uma política de INSERT só com `manage_staff`.
-  - R2 faz `DROP FUNCTION` das RPCs e helpers novos e `DROP TABLE access_code_attempts`. Isso só é seguro antes de M3, ou após R3.
-  - R1: colunas e índices novos podem ficar, porque não alteram nada para o código atual. Os registros marcados como `removido`/`inativo` podem voltar a `pendente` pelo snapshot.
-  - M4 tem reversão direta com `DROP NOT NULL`.
+- Reversão: R3 recria as políticas do snapshot (o INSERT vulnerável é trocado por um só com `manage_staff`); R2 remove RPCs, helpers e a tabela de tentativas (só antes de M3 ou após R3); R1 mantém as colunas aditivas e restaura status pelo snapshot; M4 volta com `DROP NOT NULL`.
 
 ## 4. SQL
 
