@@ -37,7 +37,7 @@
 2. **Agenda.** Nova permissão `view_all_agenda`.
    - Quem tem `view_all_agenda` vê toda a agenda da empresa.
    - Quem tem só `view_agenda` vê apenas os agendamentos com `staff_id` igual ao seu próprio registro.
-   - Backfill proposto: cargos que já têm `edit_agenda` recebem `view_all_agenda`, preservando o que Gerente e Recepcionista veem hoje. O Profissional passa a ver só a própria agenda. *Depende de decisão sua.*
+   - Backfill: só os cargos de sistema Gerente e Recepcionista recebem `view_all_agenda` (M0 aborta se outro cargo tiver `edit_agenda`). Agendamentos sem profissional ficam visíveis apenas para quem tem `view_all_agenda`.
 3. **`staff_members.user_id`.** Continua significando "conta da empresa/dono que gerencia o registro" e é sempre `businesses.user_id`, mesmo na criação via claim ou aprovação. A conta do funcionário é identificada somente por `staff_members.member_id → business_members.user_id`. Assim, o dono e o funcionário ficam separados e a conta do funcionário nunca é gravada em `staff_members.user_id`. A coluna recebe um COMMENT.
 4. **Clientes.** A tabela completa exige `manage_clients`. A agenda recebe só id e nome pela função `agenda_client_names`. Quem tem só a própria agenda recebe apenas os clientes dos seus próprios agendamentos.
 5. **Exclusão.** As novas chaves estrangeiras usam `ON DELETE RESTRICT`. Uma empresa com clientes, serviços ou bloqueios não pode ser apagada sem decisão explícita, e o app não oferece exclusão de empresa. As chaves que já existem não são alteradas nesta etapa.
