@@ -68,7 +68,8 @@ function defaultWeekSchedule(): ScheduleRow[] {
 }
 
 function FuncionariosPage() {
-  const { user } = Route.useRouteContext();
+  const { user, access } = Route.useRouteContext();
+  const isOwner = access.kind === "owner";
   const queryClient = useQueryClient();
   const [tab, setTab] = useState<"staff" | "roles">("staff");
   const [copied, setCopied] = useState(false);
@@ -96,6 +97,8 @@ function FuncionariosPage() {
 
   const { data: business } = useQuery({
     queryKey: ["owner-business", user.id],
+    // Only owners may get a business created for them; staff and customers never do.
+    enabled: isOwner,
     queryFn: () => ensureOwnerBusiness(user),
   });
 
@@ -457,6 +460,17 @@ function FuncionariosPage() {
     setCopied(true);
     toast.success("Código da empresa copiado!");
     setTimeout(() => setCopied(false), 2000);
+  }
+
+  if (!isOwner) {
+    return (
+      <div className="mx-auto max-w-xl rounded-2xl border border-border bg-card p-8 text-center">
+        <h1 className="font-serif text-3xl text-plum">Acesso restrito</h1>
+        <p className="mt-2 text-sm text-muted-foreground">
+          A gestão da equipe está disponível apenas para o proprietário da empresa.
+        </p>
+      </div>
+    );
   }
 
   return (

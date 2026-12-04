@@ -32,3 +32,5 @@ use the editor.
 ## Project Rules
 
 - **Database `anon` privileges:** Never grant write privileges (`INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, `REFERENCES`, `TRIGGER`, `MAINTAIN`) to the `anon` role on new `public` tables without explicit justification and review — `TRUNCATE` bypasses RLS and unauthenticated writes must remain closed by default.
+- **Staff membership:** staff join a business only through `public.join_business_with_code` (never a direct INSERT into `business_members`); trigger `business_members_guard` keeps `user_id`/`business_id` immutable and reserves owner and privileged roles for the real owner — clients cannot pick role or status.
+- **Panel access:** `_authenticated` resolves access via `src/lib/access.ts`; only real owners and staff with an `ativo` link reach the panel, everyone else lands on `/aguardando` — keeps pending/inactive staff and customers out.

@@ -22,6 +22,13 @@
       "when": 1796405086068,
       "tag": "0002_revoke_anon_write_privileges",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796408238677,
+      "tag": "0003_staff_join_and_member_guard",
+      "breakpoints": true
     }
   ]
 }

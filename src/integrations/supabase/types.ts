@@ -722,6 +722,14 @@ export type Database = {
         Args: { _business_id: string; _user_id: string }
         Returns: boolean
       }
+      join_business_with_code: {
+        Args: { _code: string }
+        Returns: {
+          business_id: string
+          business_name: string
+          member_status: string
+        }[]
+      }
       validate_business_access_code: {
         Args: { _code: string }
         Returns: {

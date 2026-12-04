@@ -10,6 +10,7 @@ import { Label } from "@/components/ui/label";
 import { supabase } from "@/integrations/supabase/client";
 import { lovable } from "@/integrations/lovable";
 import { DEFAULT_ROLES, slugifyBusinessName } from "@/lib/permissions";
+import { joinBusinessWithCode } from "@/lib/access";
 
 export const Route = createFileRoute("/auth")({
   head: () => ({
@@ -188,22 +189,19 @@ function AuthPage() {
           });
           if (error) throw error;
           if (data.session && data.user) {
-            const initialStatus = bizMatch.require_staff_approval ? "pendente" : "ativo";
-            await supabase.from("business_members").insert({
-              business_id: bizMatch.business_id,
-              user_id: data.user.id,
-              member_role: "staff",
-              email: email.trim(),
-              full_name: name.trim(),
-              phone: phone.trim(),
-              status: initialStatus,
-            });
-            toast.success(
-              initialStatus === "pendente"
-                ? `Cadastro enviado para aprovação em ${bizMatch.business_name}.`
-                : `Conta vinculada à empresa ${bizMatch.business_name}!`,
-            );
-            navigate({ to: "/dashboard", replace: true });
+            const joined = await joinBusinessWithCode(accessCode);
+            if (!joined.ok) {
+              toast.error(joined.message);
+              setLoading(false);
+              return;
+            }
+            if (joined.status === "ativo") {
+              toast.success(`Conta vinculada à empresa ${joined.businessName}!`);
+              navigate({ to: "/dashboard", replace: true });
+            } else {
+              toast.success(`Cadastro enviado para aprovação em ${joined.businessName}.`);
+              navigate({ to: "/aguardando", replace: true });
+            }
           } else {
             setSignupSent(true);
           }
@@ -245,30 +243,31 @@ function AuthPage() {
             setLoading(false);
             return;
           }
-          const { data: signData, error } = await supabase.auth.signInWithPassword({
+          const { error } = await supabase.auth.signInWithPassword({
             email: email.trim(),
             password,
           });
           if (error) throw error;
-          const { data: member } = await supabase
-            .from("business_members")
-            .select("id, status")
-            .eq("business_id", bizMatch.business_id)
-            .eq("user_id", signData.user.id)
-            .maybeSingle();
-          if (!member) {
+          // Completes the link for staff who confirmed their e-mail after signing up; never changes an existing link.
+          const joined = await joinBusinessWithCode(accessCode);
+          if (!joined.ok) {
             await supabase.auth.signOut();
-            toast.error("Sua conta não está vinculada a esta empresa.");
+            toast.error(joined.message);
             setLoading(false);
             return;
           }
-          if (member.status === "inativo") {
+          if (joined.status === "inativo") {
             await supabase.auth.signOut();
             toast.error("Seu acesso nesta empresa está desativado.");
             setLoading(false);
             return;
           }
-          toast.success(`Bem-vindo(a) à ${bizMatch.business_name}!`);
+          if (joined.status === "pendente") {
+            toast.info(`Seu cadastro em ${joined.businessName} aguarda aprovação.`);
+            navigate({ to: "/aguardando", replace: true });
+            return;
+          }
+          toast.success(`Bem-vindo(a) à ${joined.businessName}!`);
           navigate({ to: "/dashboard", replace: true });
           return;
         }
@@ -459,12 +458,11 @@ function AuthPage() {
               </p>
 
               {mode !== "forgot" && (
-                <div className="mt-3 grid grid-cols-3 gap-1.5 rounded-xl bg-muted/60 p-1">
+                <div className="mt-3 grid grid-cols-2 gap-1.5 rounded-xl bg-muted/60 p-1">
                   {(
                     [
                       { id: "owner", label: "Proprietário", icon: Building2 },
                       { id: "staff", label: "Funcionário", icon: Users },
-                      { id: "customer", label: "Cliente", icon: User },
                     ] as const
                   ).map((tab) => (
                     <button
