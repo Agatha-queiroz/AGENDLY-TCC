@@ -28,3 +28,7 @@ use the editor.
   own key and store it in Secrets.
 - **Secrets.** Lovable manages them. Do not put secret values in the repo.
 <!-- LOVABLE:END -->
+
+## Project Rules
+
+- **Database `anon` privileges:** Never grant write privileges (`INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, `REFERENCES`, `TRIGGER`, `MAINTAIN`) to the `anon` role on new `public` tables without explicit justification and review — `TRUNCATE` bypasses RLS and unauthenticated writes must remain closed by default.
