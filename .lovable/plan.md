@@ -23,56 +23,75 @@ já convertida em `CREATE POLICY` textual. Expressões originais (lidas agora):
 - DELETE USING: `has_business_permission(auth.uid(), business_id, 'manage_staff')`
 Todas `TO authenticated`, PERMISSIVE. Rollback: `DROP` das novas + recriar estas três literalmente; `DROP TRIGGER`, `DROP FUNCTION` x2, `DROP INDEX`. Restaura exatamente (sem mudança de dados).
 
-## 3. SQL revisado completo
+## 3. SQL revisado completo (v2 — ajuste do trigger e search_path)
+
+### Correções em relação à v1
+- **Empresa de referência:** INSERT verifica dono por `NEW.business_id`; UPDATE verifica por `OLD.business_id`. Como `business_id` e `user_id` passam a ser imutáveis em UPDATE **para todos** (inclusive o dono), não há como mover ou sequestrar vínculo.
+- **Vínculo do owner:** linha com `OLD.member_role = 'owner'` só pode ser editada pelo dono real da empresa original e nunca pode deixar de ser `owner` (evita rebaixamento); ninguém além do dono real cria/promove a `owner`.
+- **search_path:** em vez de `public, pg_temp`, uso `SET search_path = ''` e todos os objetos qualificados (`public.businesses`, `pg_catalog.upper` etc.). Com search_path vazio só `pg_catalog` é resolvido implicitamente e `pg_temp` nunca é procurado para funções/operadores; tabelas sem schema não resolveriam, por isso tudo vai qualificado. Isso elimina desvio por objetos temporários ou schemas não confiáveis. (`public, pg_temp` também seria seguro desde que `pg_temp` fique por último, mas `''` é mais estrito.)
+
 ```sql
 CREATE UNIQUE INDEX business_members_business_user_uniq
   ON public.business_members (business_id, user_id) WHERE user_id IS NOT NULL;
 
 CREATE FUNCTION public.join_business_with_code(_code text)
 RETURNS TABLE(business_id uuid, business_name text, member_status text)
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
 DECLARE _uid uuid := auth.uid(); _b record; _email text; _name text;
 BEGIN
   IF _uid IS NULL THEN RAISE EXCEPTION 'not_authenticated' USING ERRCODE = '28000'; END IF;
-  SELECT b.id, b.name, b.require_staff_approval INTO _b FROM businesses b
-   WHERE upper(trim(b.access_code)) = upper(trim(_code)) LIMIT 1;
+  SELECT b.id, b.name, b.require_staff_approval INTO _b FROM public.businesses b
+   WHERE pg_catalog.upper(pg_catalog.btrim(b.access_code)) = pg_catalog.upper(pg_catalog.btrim(_code))
+   LIMIT 1;
   IF NOT FOUND THEN RAISE EXCEPTION 'invalid_code' USING ERRCODE = 'P0002'; END IF;
-  SELECT p.email, p.full_name INTO _email, _name FROM profiles p WHERE p.id = _uid;
+  SELECT p.email, p.full_name INTO _email, _name FROM public.profiles p WHERE p.id = _uid;
   IF NOT FOUND THEN RAISE EXCEPTION 'profile_missing' USING ERRCODE = 'P0002'; END IF;
-  INSERT INTO business_members (business_id, user_id, member_role, custom_role_id, email, full_name, status)
+  INSERT INTO public.business_members (business_id, user_id, member_role, custom_role_id, email, full_name, status)
   VALUES (_b.id, _uid, 'staff', NULL, _email, _name,
           CASE WHEN _b.require_staff_approval THEN 'pendente' ELSE 'ativo' END)
   ON CONFLICT (business_id, user_id) WHERE user_id IS NOT NULL DO NOTHING;
-  -- vínculo existente (ativo/pendente/inativo/owner) nunca é alterado: só devolvido
   RETURN QUERY SELECT bm.business_id, _b.name, bm.status
-    FROM business_members bm WHERE bm.business_id = _b.id AND bm.user_id = _uid;
+    FROM public.business_members bm WHERE bm.business_id = _b.id AND bm.user_id = _uid;
 END $$;
 REVOKE EXECUTE ON FUNCTION public.join_business_with_code(text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.join_business_with_code(text) TO authenticated;
 
--- Proteção de colunas sensíveis (B2): só o dono real (businesses.user_id) muda
--- member_role/owner, user_id, business_id ou atribui cargo com manage_staff/manage_settings.
 CREATE FUNCTION public.guard_business_member_change()
-RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
-DECLARE _is_real_owner boolean; _priv boolean := false;
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE _uid uuid := auth.uid(); _ref uuid; _is_real_owner boolean; _priv boolean := false;
 BEGIN
-  IF auth.uid() IS NULL THEN RETURN NEW; END IF;  -- service/migrations
-  SELECT EXISTS (SELECT 1 FROM businesses WHERE id = NEW.business_id AND user_id = auth.uid())
+  IF _uid IS NULL THEN RETURN NEW; END IF;  -- migrations/serviço
+
+  IF TG_OP = 'UPDATE' THEN
+    IF NEW.business_id IS DISTINCT FROM OLD.business_id THEN RAISE EXCEPTION 'business_id_immutable'; END IF;
+    IF NEW.user_id IS DISTINCT FROM OLD.user_id THEN RAISE EXCEPTION 'user_id_immutable'; END IF;
+    _ref := OLD.business_id;
+  ELSE
+    _ref := NEW.business_id;
+  END IF;
+
+  SELECT EXISTS (SELECT 1 FROM public.businesses b WHERE b.id = _ref AND b.user_id = _uid)
     INTO _is_real_owner;
+
   IF NEW.custom_role_id IS NOT NULL THEN
-    SELECT COALESCE((permissions->>'manage_staff')::boolean,false)
-        OR COALESCE((permissions->>'manage_settings')::boolean,false)
-      INTO _priv FROM custom_roles WHERE id = NEW.custom_role_id AND business_id = NEW.business_id;
+    SELECT COALESCE((cr.permissions->>'manage_staff')::boolean, false)
+        OR COALESCE((cr.permissions->>'manage_settings')::boolean, false)
+      INTO _priv FROM public.custom_roles cr
+     WHERE cr.id = NEW.custom_role_id AND cr.business_id = _ref;
     IF NOT FOUND THEN RAISE EXCEPTION 'role_not_in_business'; END IF;
   END IF;
+
+  IF TG_OP = 'UPDATE' AND OLD.member_role = 'owner' THEN
+    IF NOT _is_real_owner THEN RAISE EXCEPTION 'owner_member_protected'; END IF;
+    IF NEW.member_role <> 'owner' THEN RAISE EXCEPTION 'owner_demotion_forbidden'; END IF;
+  END IF;
+
   IF _is_real_owner THEN RETURN NEW; END IF;
+
   IF NEW.member_role = 'owner' THEN RAISE EXCEPTION 'owner_role_forbidden'; END IF;
   IF _priv AND (TG_OP = 'INSERT' OR NEW.custom_role_id IS DISTINCT FROM OLD.custom_role_id) THEN
-    RAISE EXCEPTION 'privileged_role_forbidden'; END IF;
-  IF TG_OP = 'UPDATE' AND (NEW.user_id IS DISTINCT FROM OLD.user_id
-       OR NEW.business_id IS DISTINCT FROM OLD.business_id
-       OR OLD.member_role = 'owner') THEN
-    RAISE EXCEPTION 'immutable_member_fields'; END IF;
+    RAISE EXCEPTION 'privileged_role_forbidden';
+  END IF;
   RETURN NEW;
 END $$;
 REVOKE EXECUTE ON FUNCTION public.guard_business_member_change() FROM PUBLIC, anon, authenticated;
@@ -82,16 +101,27 @@ CREATE TRIGGER business_members_guard BEFORE INSERT OR UPDATE ON public.business
 DROP POLICY "Owners and managers can insert members" ON public.business_members;
 CREATE POLICY "Owners and managers can insert members" ON public.business_members
   FOR INSERT TO authenticated WITH CHECK (
-    has_business_permission(auth.uid(), business_id, 'manage_staff')
+    public.has_business_permission(auth.uid(), business_id, 'manage_staff')
     OR (user_id = auth.uid() AND member_role = 'owner'
-        AND EXISTS (SELECT 1 FROM businesses b WHERE b.id = business_id AND b.user_id = auth.uid())));
+        AND EXISTS (SELECT 1 FROM public.businesses b WHERE b.id = business_id AND b.user_id = auth.uid())));
 
 DROP POLICY "Owners and managers can delete members" ON public.business_members;
 CREATE POLICY "Owners and managers can delete members" ON public.business_members
   FOR DELETE TO authenticated USING (
-    has_business_permission(auth.uid(), business_id, 'manage_staff') AND member_role <> 'owner');
+    public.has_business_permission(auth.uid(), business_id, 'manage_staff') AND member_role <> 'owner');
 ```
-UPDATE policy fica inalterada (o trigger cobre B2). O trigger dispara também na RPC (auth.uid() = staff, não owner, `member_role='staff'`, sem cargo) → passa. Cadastro do dono (`auth.tsx:136`, `ensureOwnerBusiness`) → dono real → passa.
+`auth.uid()` fica qualificado (`auth.`) e não depende do search_path. Trigger não precisa de EXECUTE para o chamador (triggers não checam EXECUTE do usuário).
+
+### Confirmações (por leitura do SQL; serão testadas no Build)
+- **Gerente cadastra staff com cargo não privilegiado** (Recepcionista/Profissional/sem cargo): policy INSERT passa por `manage_staff`; trigger: não é dono, `member_role='staff'`, `_priv=false` → permitido.
+- **Dono real cadastra funcionários** (qualquer cargo, inclusive Gerente): `_is_real_owner` por `NEW.business_id` → permitido. Cadastro do dono (`auth.tsx:136`, `ensureOwnerBusiness`) cria a linha `owner` → permitido.
+- **Gerente bloqueado:** trocar `user_id`/`business_id` → `*_immutable`; promover a owner → `owner_role_forbidden`; editar linha do owner → `owner_member_protected`; atribuir Gerente → `privileged_role_forbidden`; cargo de outra empresa → `role_not_in_business`; apagar owner → policy DELETE (0 linhas).
+- **Gerente que é dono de outra empresa** não ganha nada: a checagem usa `OLD.business_id` e a mudança de empresa é negada antes.
+- **RPC** dispara o trigger como staff: `member_role='staff'`, cargo NULL → passa; nunca altera vínculo existente.
+- Limitação conhecida: o dono real também não pode trocar `user_id`/`business_id` de um vínculo (deve excluir e convidar de novo) — dentro do escopo pedido.
+
+### Impacto no rollback
+Inalterado em estrutura: `DROP TRIGGER business_members_guard ON public.business_members; DROP FUNCTION public.guard_business_member_change(); DROP FUNCTION public.join_business_with_code(text); DROP INDEX public.business_members_business_user_uniq;` + recriar as policies INSERT e DELETE originais do snapshot (seção 2). A UPDATE policy não muda. Nenhum dado é alterado, então o rollback é exato.
 
 ## 4. Frontend — arquivos exatos
 - `src/routes/auth.tsx`: cadastro staff com sessão e login staff passam a chamar `rpc('join_business_with_code')`; mensagens por `member_status` (`ativo` → painel, `pendente` → /aguardando, `inativo` → signOut + aviso) e por erro (`invalid_code`, `profile_missing` → "Perfil incompleto, contate o suporte da empresa").
@@ -119,7 +149,7 @@ Sem contas reais (SQL em transação com `ROLLBACK`, `SET LOCAL role authenticat
 Exigem contas de teste (navegador): cadastro staff com confirmação de e-mail → login com código; staff pendente bloqueado; staff ativo entra; owner segue acessando. Preciso de uma conta de funcionário confirmada (ou que você confirme o e-mail).
 
 ## 7. Estimativa (< 10 créditos, não garantida)
-- Build (snapshot + migration + 4 arquivos): 4–6.
+- Build (snapshot + migration + 4 arquivos): 4–6 (o ajuste do trigger não muda a estimativa; +0–1 só se um teste SQL do trigger exigir correção).
 - Testes SQL + navegador + correções: 2–3.
 - Versão reduzida (~4): migration completa + troca no `auth.tsx` + guard em `funcionarios.tsx`; deixar `/aguardando` só como redirecionamento simples.
 Pendências registradas: limite de tentativas (N1), permissões de `custom_roles` (N2).
