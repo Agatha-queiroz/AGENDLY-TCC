@@ -1,75 +1,79 @@
-# Intervenção mínima: retirar escrita de `anon` no schema `public`
+# Diagnóstico direcionado de bloqueadores do MVP (somente leitura, 04/12/2026)
 
-## 1. Estado atual revalidado (consultas de leitura em 04/12/2026)
-- Ambiente: Lovable Cloud do projeto; preview e app publicado usam o **mesmo banco** (uma instância).
-- Consultas feitas como `supabase_read_only_user`; migrations rodam como `postgres` (dono das 14 tabelas).
-- Objetos em `public`: 14 tabelas (`r`). Nenhuma view, materialized view, partição, tabela estrangeira ou sequência.
-- `anon` possui **`arwdDxtm`** (INSERT, SELECT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN) concedido diretamente por `postgres` em todas as 14 tabelas.
-- Sem ACLs de coluna (0), sem privilégios a PUBLIC em tabelas, `anon` não herda de nenhuma role.
-- Default privileges em `public` para `anon`: `arwdDxtm` em tabelas, `rwU` em sequências, `X` em funções — criadores `postgres` e `supabase_admin`.
-- EXECUTE de `anon` (registro, não alterar): `generate_business_code()`, `handle_new_user_profile()`, `has_business_permission(uuid,uuid,text)`, `is_business_member(uuid,uuid)`, `is_business_owner(uuid,uuid)`, `validate_business_access_code(text)`.
-- Policies: 25, todas `TO authenticated`; hash `0bc3537840473df6f9a9236027ce0f40`. Funções: hash `0d3d8615ca8ed34f1044aa60af96f90c`.
-- Diferença vs auditorias anteriores: nenhuma nova; confirmado também MAINTAIN (`m`, PG17).
+Base: leitura de código (`src/routes/**`, `src/lib/**`), migrations e consultas read-only ao banco nesta sessão. Itens sem evidência própria nesta sessão estão marcados como "não verificado agora".
 
-## 2. Snapshot
-Antes do Build, gravar `.lovable/snapshots/anon-acl-<data>.sql` com a saída de:
-```sql
-SELECT c.relname, c.relacl, (SELECT array_agg(a.attname||'='||a.attacl::text) FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attacl IS NOT NULL) col_acl
-FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' ORDER BY 1;
-SELECT pg_get_userbyid(defaclrole), defaclnamespace::regnamespace, defaclobjtype, defaclacl FROM pg_default_acl;
-SELECT p.oid::regprocedure, p.proacl FROM pg_proc p WHERE pronamespace='public'::regnamespace;
-SELECT md5(string_agg(tablename||policyname||coalesce(qual,'')||coalesce(with_check,''),'' ORDER BY tablename,policyname)) FROM pg_policies WHERE schemaname='public';
-SELECT relname, n_live_tup FROM pg_stat_user_tables WHERE schemaname='public';
+## H. Intervenção `d3b3573` — intacta
+- `git log`: `d3b3573` é o HEAD; migration `0002_revoke_anon_write_privileges.sql` presente.
+- `anon` sem privilégio além de SELECT: 0 concessões de escrita.
+- `authenticated`: CRUD nas 14/14 tabelas (`has_table_privilege`). Obs.: `information_schema.role_table_grants` retorna 0 para `authenticated` ao usuário de leitura — é limitação de visibilidade da view, não perda de grant.
+- `validate_business_access_code(text)`: EXECUTE para anon = true.
+
+## A. Confirmados que bloqueiam o MVP
+| ID | Status | Evidência | Consequência | Menor correção |
+|---|---|---|---|---|
+| T01 | Confirmado | Sem EXCLUDE/trigger em `appointments`; `btree_gist` ausente; agenda.tsx faz `insert/update` direto. **Já existe 1 par sobreposto** no banco | Dois clientes no mesmo profissional/horário | RPC `create/update_appointment` com `pg_advisory_xact_lock(staff_id)` + checagem de sobreposição (status ≠ cancelado/nao_compareceu). Saneamento do par existente antes de qualquer constraint |
+| T02 | Confirmado | Policies de appointments/clients/services/staff_members/time_blocks/tasks = `auth.uid()=user_id`; clients/services sem `business_id`; 8 appointments com `business_id` NULL | Funcionário não vê agenda da empresa; isolamento depende do dono | Adicionar `business_id` (nullable + backfill pelo dono), policies por `is_business_member`/`has_business_permission` |
+| T04/T07 | Confirmado | INSERT de `business_members` aceita `user_id=auth.uid() AND member_role='staff'` sem código; status default `ativo`; sem UNIQUE `(business_id,user_id)` | Qualquer conta entra em qualquer empresa (conhecendo o UUID) | RPC `claim_staff_invite(code)`; remover ramo de auto-inclusão; UNIQUE parcial |
+| T05 | Confirmado | `funcionarios.tsx:99` chama `ensureOwnerBusiness(user)` para qualquer usuário logado; cria empresa + membro owner + cargos se não houver | Funcionário/cliente que abre "Funcionários" vira dono de empresa nova | Chamar só quando `profiles.account_type='owner'`; senão carregar empresa via membership |
+| T06 | Confirmado | `auth.tsx:265` só bloqueia `inativo`; `route.tsx` não checa status | Pendente entra no painel (dados vazios hoje só porque RLS é por dono) | Guard no layout autenticado: pendente → tela "aguardando aprovação" |
+| T14 | Confirmado | `auth.tsx:136/192` insere `business_members` logo após `signUp`; sem sessão quando há confirmação de e-mail → falha silenciosa | Cadastro de dono/funcionário fica incompleto | Mover vínculo para pós-login (RPC idempotente) |
+
+## Parcial / precisa de decisão
+- T03 Parcial: rotas exigem sessão (`route.tsx beforeLoad`), mas menu e páginas não filtram por perfil. Necessário depois de T02 (sem isso, staff vê telas vazias). Correção: filtrar NAV_ITEMS por permissões.
+- T09 Parcial: time_blocks/feriados são exibidos, não impedem agendamento. Incluir na RPC do T01 (mesma checagem).
+- T11 Parcial: switch "Ocupado" altera `is_available` e não bloqueia. Incluir na RPC do T01.
+- T12 Parcial: `end_time` digitado manualmente; sem CHECK `end_time > start_time`. Incluir na RPC (calcular por duração) — baixo custo.
+- T13 Confirmado, baixa urgência: FK `appointments.client_id ON DELETE CASCADE`; `clientes.tsx:95` deleta → apaga histórico. Menor correção: trocar para `RESTRICT` + mensagem na UI.
+- T17 Parcial: há CHECK de status em appointments; faltam UNIQUE de membros e CHECK de horário (cobertos acima).
+
+## B. Já resolvidos / não encontrados
+- Escrita por `anon` (TRUNCATE etc.): resolvido em `d3b3573`.
+- T24: logout faz `cancelQueries` + `queryClient.clear()` (`route.tsx:59-60`). Cache não vaza entre contas no mesmo navegador. Keys sem `business_id` só importarão com multiempresa por usuário (fora do MVP).
+- Empresas duplicadas por dono: 0 hoje (3 empresas).
+- T22: `todayISO`/`toISODate` usam data local, sem conversão UTC → sem deslocamento de dia encontrado. Colunas `date`/`time` sem fuso — aceitável para o MVP de fuso único.
+
+## C. Adiáveis
+- T08 horário de funcionamento: `opening_hours` é texto livre; validar exige estruturar. Usar `staff_schedules` na RPC se já preenchido; senão adiar.
+- T10 compatibilidade profissional×serviço (`staff_services`): adiar ou checar na RPC se a tabela estiver em uso.
+- T16 expiração/limite de tentativas de convite: adiar; manter código atual + aprovação.
+- T18 dashboard: conta "hoje" sobre `limit(25)` a partir de hoje — só erra com >25 agendamentos no dia. Correção de 1 linha, baixa prioridade.
+- T19: `agenda.tsx:265` pré-seleciona `clients[0]` — risco de agendar no cliente errado. Correção de 1 linha (iniciar vazio + validação). Barato, pode entrar junto do T01.
+- Centavos, multisserviço, reserva pública, default privileges, EXECUTE amplo dos helpers.
+
+## D. Ordem mínima
+```text
+1 T04/T07 + T14 (fechar auto-inclusão, RPC claim, vínculo pós-login)
+2 T05 + T06 (guards de frontend; dependem de 1)
+3 T02 (business_id + RLS por membro; depende de 1)
+4 T01 + T09 + T11 + T12 + T19 (RPC de agendamento; depende de 3 para business_id)
+5 T03 (menu por permissão; depende de 3)
+6 T13, T18 (independentes, quando sobrar crédito)
 ```
 
-## 3. SQL mínimo proposto (uma migration)
-```sql
-REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN
-  ON public.appointments, public.availability_requests, public.business_holidays,
-     public.business_members, public.businesses, public.clients, public.custom_roles,
-     public.profiles, public.services, public.staff_members, public.staff_schedules,
-     public.staff_services, public.tasks, public.time_blocks
-  FROM anon;
-```
-- SELECT de `anon` mantido (nenhuma policy concede leitura a anon, então já retorna 0 linhas; remoção fica para a etapa F/reserva pública).
-- Default privileges **não alterados** nesta etapa (registrado como pendência: novas tabelas voltariam a dar escrita a `anon`; regra AGENTS.md exigirá REVOKE explícito em cada CREATE TABLE).
-- Sem mudança em `authenticated`, policies, funções ou EXECUTE.
+## E. Estimativa (não garantida)
+| Bloco | Plan | Build |
+|---|---|---|
+| 1 T04/T07/T14 | 2–3 | 6–9 |
+| 2 T05/T06 | 0–1 | 2–4 |
+| 3 T02 | 3–4 | 10–15 |
+| 4 T01 pacote | 2–3 | 8–12 |
+| 5 T03 | 0–1 | 2–4 |
+| 6 T13/T18 | 0 | 2–3 |
+Total aproximado: 7–12 Plan, 30–47 Build.
 
-## 4. Pós-checagens (independentes)
-```sql
--- a) anon sem escrita (esperado 0)
-SELECT count(*) FROM information_schema.role_table_grants WHERE table_schema='public' AND grantee='anon' AND privilege_type<>'SELECT';
-SELECT count(*) FROM pg_class c WHERE relnamespace='public'::regnamespace AND relkind='r' AND has_table_privilege('anon',c.oid,'MAINTAIN');
--- b) authenticated inalterado: comparar com snapshot
-SELECT table_name, string_agg(privilege_type,',' ORDER BY privilege_type) FROM information_schema.role_table_grants WHERE table_schema='public' AND grantee='authenticated' GROUP BY 1;
--- c) policies: hash = 0bc3537840473df6f9a9236027ce0f40 e count = 25
--- d) funções: hash = 0d3d8615ca8ed34f1044aa60af96f90c
--- e) SELECT has_function_privilege('anon','public.validate_business_access_code(text)','EXECUTE');  -- true
--- f) dados: n_live_tup igual ao snapshot
--- g) SELECT * FROM pg_default_acl;  -- idêntico ao snapshot
-```
-Teste funcional: cadastro de Owner e de funcionário com código no preview.
+## F. Agrupamento
+- Pode agrupar: bloco 2 (só frontend); T01+T09+T11+T12+T19 (mesma RPC e mesmo formulário); T13+T18.
+- Isolar: bloco 1 (mexe em policy de INSERT e fluxo de cadastro) e bloco 3 (troca de policies nas tabelas operacionais — maior risco de regressão; preview e publicado usam o mesmo banco).
 
-## 5. Rollback
-```sql
-GRANT INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN ON <mesmas 14 tabelas> TO anon;
-```
-Só reconceder o que o snapshot mostra (todos `arwdDxtm` sem grant option, grantor `postgres`); nunca usar `GRANT ALL` nem `WITH GRANT OPTION`; conferir com a consulta (a) contra o snapshot.
+## G. Testes mínimos do MVP
+1. Dono cadastra, confirma e-mail, entra, vê empresa/código (1 empresa só).
+2. Funcionário entra com código: ativo ou pendente; pendente não vê painel.
+3. Conta sem código não consegue se inserir em `business_members`.
+4. Funcionário ativo vê agenda da própria empresa e nada da empresa B.
+5. Dois agendamentos sobrepostos no mesmo profissional: segundo rejeitado (inclusive em chamadas simultâneas).
+6. Agendamento em folga/feriado/bloqueio/profissional indisponível: rejeitado.
+7. Funcionário/cliente abrindo "Funcionários" não cria empresa.
+8. Testes automatizados (vitest) para a regra de sobreposição e de status de vínculo. Hoje existe só 1 teste de rota (T26 confirmado).
 
-## 6. Riscos e dependências
-- Fluxos afetados: nenhum que funcione hoje. Os inserts de `business_members`/`custom_roles` em `auth.tsx` (linhas 136, 146, 192) rodam sem sessão quando há confirmação de e-mail, mas já falham hoje porque as policies são só `authenticated`.
-- `validate_business_access_code` e `generate_business_code` continuam acessíveis.
-- Corrige: escrita/TRUNCATE/TRIGGER direto por chave pública (TRUNCATE ignora RLS — risco real hoje).
-- Continua vulnerável: auto-inclusão em `business_members` por usuário autenticado (C1), EXECUTE amplo dos helpers, default privileges, enumeração de códigos, RLS das tabelas operacionais.
-- M1/M2/M3a/M3/F: independente; não conflita; M3 tratará EXECUTE e default privileges; F tratará SELECT de anon e reserva pública.
-- App publicado é afetado ao mesmo tempo (mesmo banco) — sem impacto esperado.
-
-## 7. Estimativa (não garantida)
-- Esta análise: ~2–3 créditos. Build: ~2–4 (snapshot, migration, pós-checagens, teste no preview).
-- Pode subir se o teste de cadastro revelar falha preexistente. Já é o menor bloco possível; dá para separar só o TRUNCATE se quiser algo ainda menor.
-
-## 8. Objetos afetados
-14 tabelas acima (somente ACL de `anon`). Arquivos: novo snapshot em `.lovable/snapshots/`, nova migration, regra em AGENTS.md. Nenhuma função, policy, trigger ou código de tela.
-
-## 9. Declaração
-Nenhuma alteração foi executada no banco, código ou Git nesta análise (o plano anterior da Etapa 1 foi arquivado em `.lovable/plan/`).
+## Declaração
+Nenhuma alteração no banco, código, policies ou Git. Apenas este plano foi atualizado (o anterior foi arquivado em `.lovable/plan/`).
