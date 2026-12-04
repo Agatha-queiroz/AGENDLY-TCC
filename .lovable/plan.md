@@ -1,96 +1,127 @@
-# Plano mínimo para demonstração — vínculo de funcionários (T04/T07/T14/T05/T06)
+# Revisão final pré-Build — vínculo de funcionários (T04/T07/T14/T05/T06)
 
-## 1. Estado confirmado nesta sessão (leituras)
-- `business_members` INSERT aceita `user_id = auth.uid() AND member_role = 'staff'` sem código (e com `status` livre, inclusive `ativo`).
-- UPDATE exige `manage_staff`, mas não impede que um gerente defina `member_role = 'owner'`.
-- Sem duplicidade `(business_id, user_id)` hoje (0); estados reais: `owner/ativo`, `staff/ativo`, `staff/pendente`.
-- `auth.tsx`: vínculo do funcionário só ocorre se `signUp` devolver sessão; o código já fica salvo em `user_metadata.access_code`. Login de staff só bloqueia `inativo`.
-- `funcionarios.tsx:99` chama `ensureOwnerBusiness(user)` para qualquer conta.
-- `route.tsx` não verifica perfil/status.
-- `d3b3573`: HEAD, anon sem escrita, EXECUTE de `validate_business_access_code` preservado.
+Consultas read-only feitas agora: policies, índices e dados de `business_members`, `profiles`, `custom_roles`.
 
-## 2. Migration única (aditiva)
+## 1. Achados
+| # | Achado | Classe |
+|---|---|---|
+| B1 | **2 contas em `auth.users` sem linha em `profiles`**. A RPC v1 fazia `INSERT … SELECT FROM profiles` → para essas contas inseria 0 linhas e retornava vazio (falha silenciosa). | Bloqueador |
+| B2 | UPDATE atual (`has_business_permission(...,'manage_staff')` em USING e CHECK) permite ao gerente trocar `user_id` (sequestrar vínculo para outra conta), `member_role` (inclusive para `owner`) e `custom_role_id` para "Gerente". | Bloqueador |
+| B3 | DELETE por `manage_staff` permite ao gerente remover o vínculo do owner. | Bloqueador (baixo custo) |
+| N1 | Sem limite de tentativas de código: a RPC pode ser chamada em loop por conta autenticada. Proteção existente: só exige sessão; códigos `AGD-` + 6 de 32 símbolos (~10⁹). Para a demo: aceitável, registrar como pendência. | Não bloqueador |
+| N2 | Gerente com `manage_staff` pode editar `custom_roles` e ligar `manage_settings` no próprio cargo (policy de custom_roles). Fora deste bloco. | Não bloqueador |
+| N3 | Nenhum staff está em mais de uma empresa hoje; a RPC permite vínculo em várias (cada uma com seu status). | Não bloqueador |
+
+Confirmado: nomes exatos das policies = `Owners and managers can insert members`, `Owners and managers can update members`, `Owners and managers can delete members`, `Members can view own membership or business team`. Índices existentes: `business_members_pkey (id)`, `business_members_business_idx`, `business_members_user_idx` (não únicos) — nenhum conflita com o índice parcial. 0 duplicatas `(business_id,user_id)`.
+
+## 2. Snapshot (antes da migration)
+Salvar em `.lovable/snapshots/2026-12-04-business-members-policies.sql` a saída de
+`SELECT policyname, cmd, roles, permissive, qual, with_check FROM pg_policies WHERE tablename='business_members';`
+já convertida em `CREATE POLICY` textual. Expressões originais (lidas agora):
+- INSERT CHECK: `has_business_permission(auth.uid(), business_id, 'manage_staff') OR (user_id = auth.uid() AND member_role = 'staff') OR (user_id = auth.uid() AND member_role = 'owner' AND is_business_owner(auth.uid(), business_id))`
+- UPDATE USING/CHECK: `has_business_permission(auth.uid(), business_id, 'manage_staff')`
+- DELETE USING: `has_business_permission(auth.uid(), business_id, 'manage_staff')`
+Todas `TO authenticated`, PERMISSIVE. Rollback: `DROP` das novas + recriar estas três literalmente; `DROP TRIGGER`, `DROP FUNCTION` x2, `DROP INDEX`. Restaura exatamente (sem mudança de dados).
+
+## 3. SQL revisado completo
 ```sql
--- a) índice de unicidade (0 duplicatas hoje)
 CREATE UNIQUE INDEX business_members_business_user_uniq
   ON public.business_members (business_id, user_id) WHERE user_id IS NOT NULL;
 
--- b) RPC de ingresso: usa auth.uid(), nunca aceita cargo nem status do cliente
 CREATE FUNCTION public.join_business_with_code(_code text)
-RETURNS TABLE(business_id uuid, business_name text, status text)
+RETURNS TABLE(business_id uuid, business_name text, member_status text)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
-DECLARE _uid uuid := auth.uid(); _b record; _st text;
+DECLARE _uid uuid := auth.uid(); _b record; _email text; _name text;
 BEGIN
-  IF _uid IS NULL THEN RAISE EXCEPTION 'not_authenticated'; END IF;
-  SELECT id, name, require_staff_approval INTO _b FROM businesses
-   WHERE upper(trim(access_code)) = upper(trim(_code));
-  IF NOT FOUND THEN RAISE EXCEPTION 'invalid_code'; END IF;
-  _st := CASE WHEN _b.require_staff_approval THEN 'pendente' ELSE 'ativo' END;
+  IF _uid IS NULL THEN RAISE EXCEPTION 'not_authenticated' USING ERRCODE = '28000'; END IF;
+  SELECT b.id, b.name, b.require_staff_approval INTO _b FROM businesses b
+   WHERE upper(trim(b.access_code)) = upper(trim(_code)) LIMIT 1;
+  IF NOT FOUND THEN RAISE EXCEPTION 'invalid_code' USING ERRCODE = 'P0002'; END IF;
+  SELECT p.email, p.full_name INTO _email, _name FROM profiles p WHERE p.id = _uid;
+  IF NOT FOUND THEN RAISE EXCEPTION 'profile_missing' USING ERRCODE = 'P0002'; END IF;
   INSERT INTO business_members (business_id, user_id, member_role, custom_role_id, email, full_name, status)
-  SELECT _b.id, _uid, 'staff', NULL, p.email, p.full_name, _st FROM profiles p WHERE p.id = _uid
+  VALUES (_b.id, _uid, 'staff', NULL, _email, _name,
+          CASE WHEN _b.require_staff_approval THEN 'pendente' ELSE 'ativo' END)
   ON CONFLICT (business_id, user_id) WHERE user_id IS NOT NULL DO NOTHING;
-  RETURN QUERY SELECT bm.business_id, _b.name, bm.status FROM business_members bm
-   WHERE bm.business_id = _b.id AND bm.user_id = _uid;  -- devolve estado real (inclui inativo existente)
+  -- vínculo existente (ativo/pendente/inativo/owner) nunca é alterado: só devolvido
+  RETURN QUERY SELECT bm.business_id, _b.name, bm.status
+    FROM business_members bm WHERE bm.business_id = _b.id AND bm.user_id = _uid;
 END $$;
 REVOKE EXECUTE ON FUNCTION public.join_business_with_code(text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.join_business_with_code(text) TO authenticated;
 
--- c) INSERT: remove o ramo de auto-inclusão de staff
+-- Proteção de colunas sensíveis (B2): só o dono real (businesses.user_id) muda
+-- member_role/owner, user_id, business_id ou atribui cargo com manage_staff/manage_settings.
+CREATE FUNCTION public.guard_business_member_change()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE _is_real_owner boolean; _priv boolean := false;
+BEGIN
+  IF auth.uid() IS NULL THEN RETURN NEW; END IF;  -- service/migrations
+  SELECT EXISTS (SELECT 1 FROM businesses WHERE id = NEW.business_id AND user_id = auth.uid())
+    INTO _is_real_owner;
+  IF NEW.custom_role_id IS NOT NULL THEN
+    SELECT COALESCE((permissions->>'manage_staff')::boolean,false)
+        OR COALESCE((permissions->>'manage_settings')::boolean,false)
+      INTO _priv FROM custom_roles WHERE id = NEW.custom_role_id AND business_id = NEW.business_id;
+    IF NOT FOUND THEN RAISE EXCEPTION 'role_not_in_business'; END IF;
+  END IF;
+  IF _is_real_owner THEN RETURN NEW; END IF;
+  IF NEW.member_role = 'owner' THEN RAISE EXCEPTION 'owner_role_forbidden'; END IF;
+  IF _priv AND (TG_OP = 'INSERT' OR NEW.custom_role_id IS DISTINCT FROM OLD.custom_role_id) THEN
+    RAISE EXCEPTION 'privileged_role_forbidden'; END IF;
+  IF TG_OP = 'UPDATE' AND (NEW.user_id IS DISTINCT FROM OLD.user_id
+       OR NEW.business_id IS DISTINCT FROM OLD.business_id
+       OR OLD.member_role = 'owner') THEN
+    RAISE EXCEPTION 'immutable_member_fields'; END IF;
+  RETURN NEW;
+END $$;
+REVOKE EXECUTE ON FUNCTION public.guard_business_member_change() FROM PUBLIC, anon, authenticated;
+CREATE TRIGGER business_members_guard BEFORE INSERT OR UPDATE ON public.business_members
+  FOR EACH ROW EXECUTE FUNCTION public.guard_business_member_change();
+
 DROP POLICY "Owners and managers can insert members" ON public.business_members;
 CREATE POLICY "Owners and managers can insert members" ON public.business_members
   FOR INSERT TO authenticated WITH CHECK (
-    (has_business_permission(auth.uid(), business_id, 'manage_staff') AND member_role <> 'owner')
+    has_business_permission(auth.uid(), business_id, 'manage_staff')
     OR (user_id = auth.uid() AND member_role = 'owner'
         AND EXISTS (SELECT 1 FROM businesses b WHERE b.id = business_id AND b.user_id = auth.uid())));
 
--- d) UPDATE: ninguém além do dono real promove a owner
-DROP POLICY "Owners and managers can update members" ON public.business_members;
-CREATE POLICY "Owners and managers can update members" ON public.business_members
-  FOR UPDATE TO authenticated
-  USING (has_business_permission(auth.uid(), business_id, 'manage_staff'))
-  WITH CHECK (has_business_permission(auth.uid(), business_id, 'manage_staff')
-    AND (member_role <> 'owner'
-         OR EXISTS (SELECT 1 FROM businesses b WHERE b.id = business_id AND b.user_id = auth.uid())));
+DROP POLICY "Owners and managers can delete members" ON public.business_members;
+CREATE POLICY "Owners and managers can delete members" ON public.business_members
+  FOR DELETE TO authenticated USING (
+    has_business_permission(auth.uid(), business_id, 'manage_staff') AND member_role <> 'owner');
 ```
-Antes: gravar snapshot das duas policies (`pg_policies`) em `.lovable/snapshots/`. Rollback = recriar as policies do snapshot, `DROP FUNCTION`, `DROP INDEX`.
+UPDATE policy fica inalterada (o trigger cobre B2). O trigger dispara também na RPC (auth.uid() = staff, não owner, `member_role='staff'`, sem cargo) → passa. Cadastro do dono (`auth.tsx:136`, `ensureOwnerBusiness`) → dono real → passa.
 
-## 3. Frontend (edições localizadas)
-- `src/routes/auth.tsx`
-  - Cadastro staff com sessão: trocar o `insert` direto por `rpc('join_business_with_code')`; mensagem diferente para `ativo` / `pendente`.
-  - Login staff: trocar o `select` de membership por `rpc('join_business_with_code', código)` — conclui o vínculo de quem confirmou e-mail depois (T14) e devolve status; `inativo` → sair com mensagem.
-- `src/routes/_authenticated/funcionarios.tsx:99`: só chamar `ensureOwnerBusiness` se `profiles.account_type = 'owner'`; senão, mensagem "acesso restrito ao proprietário" (T05).
-- `src/routes/_authenticated/route.tsx` `beforeLoad`: ler `profiles.account_type`; se `staff` e nenhum vínculo `ativo` → redirecionar para tela simples "Aguardando aprovação / sem acesso" (rota `/aguardando`, pública mas exigindo sessão) (T06).
-- Cadastro de dono (`auth.tsx` 136) continua válido pela nova policy (dono real).
+## 4. Frontend — arquivos exatos
+- `src/routes/auth.tsx`: cadastro staff com sessão e login staff passam a chamar `rpc('join_business_with_code')`; mensagens por `member_status` (`ativo` → painel, `pendente` → /aguardando, `inativo` → signOut + aviso) e por erro (`invalid_code`, `profile_missing` → "Perfil incompleto, contate o suporte da empresa").
+- `src/routes/_authenticated/route.tsx` (`beforeLoad`): lê `profiles.account_type` e vínculos próprios. Regras:
+  - owner → painel;
+  - staff com algum vínculo `ativo` → painel;
+  - staff só `pendente`, só `inativo` ou sem vínculo → `/aguardando` (texto por caso);
+  - customer → `/aguardando` com aviso "área do cliente indisponível";
+  - sem profile → `/aguardando` com aviso.
+- `src/routes/aguardando.tsx` (nova, fora do layout para evitar loop): `beforeLoad` com `getUser()`; sem sessão → `/auth`. Botão Sair.
+- `src/routes/_authenticated/funcionarios.tsx`: `ensureOwnerBusiness` só quando `account_type = 'owner'` (o guard do layout já barra os demais; dupla proteção).
+- Opcional demo: ocultar opção "Cliente" no cadastro (`auth.tsx`).
 
-## 4. Desabilitar temporariamente para a demo
-- Perfil "Cliente" no cadastro: ocultar a opção (não há área de cliente; evita contas que caem no painel).
-- Aprovação de pendentes: se a tela de Funcionários já muda status (UPDATE por manage_staff), mantém; senão o dono demonstra com `require_staff_approval = false`.
+## 5. d3b3573
+A migration não contém GRANT/REVOKE em tabelas nem toca `validate_business_access_code`. Pós-checagem: anon com 0 privilégios de escrita; `has_function_privilege('anon','public.validate_business_access_code(text)','EXECUTE') = true`.
 
-## 5. Sequência
-1. Snapshot das policies → 2. migration → 3. auth.tsx → 4. funcionarios.tsx + route.tsx + tela aguardando → 5. testes → 6. commit.
-Fazer migration e frontend no mesmo Build: entre os passos, o cadastro direto de staff falha (preview e publicado usam o mesmo banco), por isso não deixar intervalo.
+## 6. Testes
+Sem contas reais (SQL em transação com `ROLLBACK`, `SET LOCAL role authenticated` + `request.jwt.claims` com UIDs existentes):
+1. Staff existente tenta `INSERT` em outra empresa → negado por RLS.
+2. Gerente (se houver; senão simulação com owner-staff) faz UPDATE `member_role='owner'`, troca `user_id`, atribui "Gerente" → exceções do trigger.
+3. DELETE do owner por gerente → 0 linhas.
+4. RPC com código inválido / UID sem profile → `invalid_code` / `profile_missing`; chamada repetida não duplica e não reativa `inativo`.
+5. Owner real insere membro e atribui cargo → permitido.
+6. Contagem de `businesses` antes/depois de abrir `/funcionarios` como staff.
+Exigem contas de teste (navegador): cadastro staff com confirmação de e-mail → login com código; staff pendente bloqueado; staff ativo entra; owner segue acessando. Preciso de uma conta de funcionário confirmada (ou que você confirme o e-mail).
 
-## 6. Riscos de regressão
-- Convite manual em `funcionarios.tsx` (insert com `manage_staff`) continua permitido, exceto como owner.
-- Funcionários já vinculados não são afetados (índice sem duplicatas).
-- `has_business_permission` aceita UID arbitrário (pendência conhecida, fora do bloco).
-- Staff ativo verá telas vazias (RLS por dono) — T02, fora do bloco.
+## 7. Estimativa (< 10 créditos, não garantida)
+- Build (snapshot + migration + 4 arquivos): 4–6.
+- Testes SQL + navegador + correções: 2–3.
+- Versão reduzida (~4): migration completa + troca no `auth.tsx` + guard em `funcionarios.tsx`; deixar `/aguardando` só como redirecionamento simples.
+Pendências registradas: limite de tentativas (N1), permissões de `custom_roles` (N2).
 
-## 7. Testes
-1. Conta autenticada sem código: `insert` em `business_members` como staff → negado (RLS).
-2. Insert/update com `member_role = 'owner'` por staff ou gerente → negado.
-3. Cadastro staff sem sessão → confirmar e-mail → login com código → vínculo criado uma vez; repetir login não duplica.
-4. Pendente faz login → vai para "Aguardando aprovação", não vê o painel.
-5. Staff abrindo `/funcionarios` → nenhuma empresa nova (`count(businesses)` igual).
-6. Owner entra, vê empresa, código e equipe.
-7. Pós-checagem `d3b3573`: anon sem escrita; EXECUTE do validate = true.
-Testes 1–2 via SQL com `set local role authenticated` + `request.jwt.claims`; 3–6 no navegador com contas de teste reais (preciso que você crie/confirme uma conta de funcionário ou autorize usar confirmação de e-mail real).
-
-## 8. Estimativa (< 10 créditos)
-- Plan adicional: 0.
-- Build (migration + 3 arquivos + tela): 4–6.
-- Testes e correções: 2–3.
-- Versão reduzida (se faltar saldo): só migration (itens a–d) + troca do insert em `auth.tsx` + guard de `ensureOwnerBusiness` ≈ 3–4; T06 fica por último.
-
-## 9. Declaração
-Nada foi alterado no banco, código ou Git nesta etapa.
+Nada foi alterado no banco, código ou Git.
