@@ -131,6 +131,13 @@ export async function ensureOwnerBusiness(user: {
     return existing;
   }
 
+  // Never create a business for an account linked to a business as staff, or not registered as owner.
+  const [{ data: links, error: linksErr }, { data: prof, error: profErr }] = await Promise.all([
+    supabase.from("business_members").select("id").eq("user_id", user.id).limit(1),
+    supabase.from("profiles").select("account_type").eq("id", user.id).maybeSingle(),
+  ]);
+  if (linksErr || profErr || (links ?? []).length > 0 || prof?.account_type !== "owner") return null;
+
   const metaName = (user.user_metadata?.["business_name"] as string | undefined) || "Minha Empresa";
   const metaPhone = (user.user_metadata?.["phone"] as string | undefined) || "";
   const metaCategory = (user.user_metadata?.["category"] as string | undefined) || "";

@@ -29,6 +29,13 @@
       "when": 1796408238677,
       "tag": "0003_staff_join_and_member_guard",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796482597290,
+      "tag": "0004_guard_custom_roles_privileged",
+      "breakpoints": true
     }
   ]
 }

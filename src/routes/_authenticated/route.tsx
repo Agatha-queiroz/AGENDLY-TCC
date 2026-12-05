@@ -16,6 +16,7 @@ import {
 import { AgendlyLogo } from "@/components/AgendlyLogo";
 import { supabase } from "@/integrations/supabase/client";
 import { resolveAccess } from "@/lib/access";
+import { ensureOwnerBusiness } from "@/lib/permissions";
 
 export const Route = createFileRoute("/_authenticated")({
   ssr: false,
@@ -24,7 +25,11 @@ export const Route = createFileRoute("/_authenticated")({
     if (error || !data.user) {
       throw redirect({ to: "/auth" });
     }
-    const access = await resolveAccess(data.user.id);
+    let access = await resolveAccess(data.user.id);
+    if (access.kind === "owner_onboarding") {
+      await ensureOwnerBusiness(data.user);
+      access = await resolveAccess(data.user.id);
+    }
     if (access.kind !== "owner" && access.kind !== "staff_active") {
       throw redirect({ to: "/aguardando" });
     }

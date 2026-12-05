@@ -36,6 +36,14 @@ const MESSAGES: Record<Exclude<AccessState["kind"], "owner" | "staff_active">, {
     title: "Área do cliente em breve",
     text: "A área do cliente ainda não está disponível. Em breve você poderá acompanhar seus agendamentos por aqui.",
   },
+  owner_onboarding: {
+    title: "Empresa ainda não criada",
+    text: "Não foi possível preparar sua empresa agora. Saia e entre novamente; se persistir, fale com o suporte.",
+  },
+  error: {
+    title: "Não foi possível verificar seu acesso",
+    text: "Houve uma falha ao consultar seu vínculo. Saia e entre novamente em alguns instantes.",
+  },
   no_profile: {
     title: "Perfil incompleto",
     text: "Não encontramos os dados do seu perfil. Entre em contato com o suporte da empresa.",
