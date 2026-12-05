@@ -4,7 +4,7 @@ type Res = { data: unknown; error: unknown };
 const results: Record<string, Res> = {};
 vi.mock("@/integrations/supabase/client", () => {
   const chain = (table: string) => {
-    const r = () => results[table];
+    const r = () => results[table] as Res;
     const c: Record<string, unknown> = {};
     for (const m of ["select", "eq", "limit"]) c[m] = () => c;
     c["maybeSingle"] = () => Promise.resolve(r());
