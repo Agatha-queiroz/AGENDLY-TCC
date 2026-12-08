@@ -3,6 +3,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CalendarOff, ChevronLeft, ChevronRight, Pencil, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
+import { appointmentErrorMessage } from "@/lib/appointment-errors";
 import { supabase } from "@/integrations/supabase/client";
 import type { Tables } from "@/integrations/supabase/types";
 import {
@@ -199,7 +200,7 @@ function AgendaPage() {
       toast.success(editingAppt ? "Agendamento atualizado!" : "Agendamento criado!");
       setApptDialogOpen(false);
     },
-    onError: (err) => toast.error(err instanceof Error ? err.message : "Erro ao salvar agendamento."),
+    onError: (err) => toast.error(appointmentErrorMessage(err)),
   });
 
   const updateStatus = useMutation({
@@ -262,7 +263,7 @@ function AgendaPage() {
 
   function openNewAppt(dateOverride?: string) {
     setEditingAppt(null);
-    setClientId(clients[0]?.id ?? "");
+    setClientId("");
     setServiceId("none");
     setStaffId(selectedStaffId !== "all" ? selectedStaffId : "none");
     setApptDate(dateOverride ?? anchorDate);

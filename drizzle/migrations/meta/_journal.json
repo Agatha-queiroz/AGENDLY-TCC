@@ -36,6 +36,20 @@
       "when": 1796482597290,
       "tag": "0004_guard_custom_roles_privileged",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796758675777,
+      "tag": "0005_appointment_conflict_guard",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796758694881,
+      "tag": "0006_backfill_appointments_business_id",
+      "breakpoints": true
     }
   ]
 }
