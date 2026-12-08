@@ -2,7 +2,16 @@
 
 Verificado no banco: `guard_business_member_change()` não recebe argumentos, é SECURITY DEFINER, tem `search_path=""` e pode ser executada por {postgres, service_role}. `join_business_with_code(_code text)` é SECURITY DEFINER, tem `search_path=""` e pode ser executada por {postgres, authenticated, service_role}. Os convites e o duplicado são os mesmos da leitura anterior.
 
-## 1. Versão atual completa do guard
+## Ajustes finais (revisão de 08/12/2026, 16:48)
+Colunas reais de `business_members` (information_schema): id, business_id, user_id, member_role, custom_role_id, email, full_name, phone, avatar_url, status, created_at, updated_at. Único trigger da tabela: `business_members_guard`.
+
+### Como todas as colunas ficam protegidas
+A comparação coluna a coluna foi trocada por uma comparação da linha inteira: `(to_jsonb(NEW) - 'user_id' - 'updated_at') = (to_jsonb(OLD) - 'user_id' - 'updated_at')`.
+- Cobre id, created_at, business_id, member_role, custom_role_id, status, email, full_name, phone e avatar_url, e também qualquer coluna adicionada no futuro. Nenhuma fica de fora.
+- `updated_at` pode mudar só porque a RPC o preenche com `now()`, para marcar a reivindicação e ajudar a identificá-la depois.
+- Depois da exceção, todas as regras atuais do guard continuam rodando (não há RETURN antecipado).
+
+## 1. Versão atual completa do guard (é o rollback do guard)
 ```sql
 CREATE OR REPLACE FUNCTION public.guard_business_member_change()
  RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path TO ''
@@ -39,8 +48,7 @@ BEGIN
 END $function$
 ```
 
-## 2. Versão proposta completa do guard (revisada: sem RETURN antecipado)
-A versão anterior do plano tinha um `RETURN NEW` antecipado. Ela foi trocada: a exceção agora só deixa de lançar `user_id_immutable`, e todas as verificações seguintes continuam rodando.
+## 2. Migration 0007 completa (SQL proposto)
 ```sql
 CREATE OR REPLACE FUNCTION public.guard_business_member_change()
  RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path TO ''
@@ -58,13 +66,8 @@ BEGIN
               AND OLD.member_role <> 'owner'
               AND _mail IS NOT NULL
               AND _mail = pg_catalog.lower(pg_catalog.btrim(OLD.email))
-              AND NEW.member_role = OLD.member_role
-              AND NEW.status = OLD.status
-              AND NEW.custom_role_id IS NOT DISTINCT FROM OLD.custom_role_id
-              AND NEW.email = OLD.email
-              AND NEW.full_name = OLD.full_name
-              AND NEW.phone = OLD.phone
-              AND NEW.avatar_url = OLD.avatar_url) THEN
+              AND (pg_catalog.to_jsonb(NEW) - 'user_id' - 'updated_at')
+                = (pg_catalog.to_jsonb(OLD) - 'user_id' - 'updated_at')) THEN
         RAISE EXCEPTION 'user_id_immutable';
       END IF;
     END IF;
@@ -92,10 +95,7 @@ BEGIN
   END IF;
   RETURN NEW;
 END $function$;
-```
 
-## 2b. Versão proposta completa da RPC (com trava contra corrida)
-```sql
 CREATE OR REPLACE FUNCTION public.join_business_with_code(_code text)
  RETURNS TABLE(business_id uuid, business_name text, member_status text)
  LANGUAGE plpgsql SECURITY DEFINER SET search_path TO ''
@@ -124,7 +124,8 @@ BEGIN
        FOR UPDATE;
     END IF;
     IF _inv IS NOT NULL THEN
-      UPDATE public.business_members SET user_id = _uid WHERE id = _inv AND user_id IS NULL;
+      UPDATE public.business_members SET user_id = _uid, updated_at = pg_catalog.now()
+       WHERE id = _inv AND user_id IS NULL;
     ELSE
       INSERT INTO public.business_members (business_id, user_id, member_role, custom_role_id, email, full_name, status)
       VALUES (_b.id, _uid, 'staff', NULL, _email, _name,
@@ -136,78 +137,71 @@ BEGIN
   RETURN QUERY SELECT bm.business_id, _b.name::text, bm.status
     FROM public.business_members bm WHERE bm.business_id = _b.id AND bm.user_id = _uid;
 END $function$;
+
+DO $$
+BEGIN
+  IF has_function_privilege('anon', 'public.join_business_with_code(text)', 'EXECUTE')
+     OR has_function_privilege('anon', 'public.guard_business_member_change()', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public.guard_business_member_change()', 'EXECUTE')
+     OR NOT has_function_privilege('authenticated', 'public.join_business_with_code(text)', 'EXECUTE')
+     OR NOT (SELECT bool_and(prosecdef AND proconfig = ARRAY['search_path=""'])
+             FROM pg_proc WHERE oid IN ('public.join_business_with_code(text)'::regprocedure,
+                                        'public.guard_business_member_change()'::regprocedure)) THEN
+    RAISE EXCEPTION '0007: ACL ou propriedades de segurança divergentes';
+  END IF;
+END $$;
 ```
-- O `UPDATE` não mexe em `updated_at`, então todas as colunas exceto `user_id` ficam exatamente como estavam.
-- A migration termina com uma verificação de ACL. Ela falha se `anon` ou PUBLIC ganharem EXECUTE, ou se `authenticated` perder EXECUTE na RPC.
+A função `has_function_privilege` também enxerga o EXECUTE herdado de PUBLIC. Se qualquer verificação falhar, a migration inteira é desfeita.
 
-## 3. Comparação das regras do guard
-| Regra | Situação |
-|---|---|
-| Sem sessão (`auth.uid()` nulo) passa | Preservada |
-| `business_id_immutable` | Preservada |
-| `user_id_immutable` | Alterada: deixa de lançar só no caso estreito da reivindicação; nos demais casos, idêntica |
-| Owner real reconhecido por `businesses.user_id` | Preservada |
-| `role_not_in_business` | Preservada (agora também roda na reivindicação) |
-| `owner_member_protected` / `owner_demotion_forbidden` | Preservadas |
-| `owner_role_forbidden` | Preservada |
-| `privileged_role_forbidden` | Preservada |
-| Regras ignoradas | Nenhuma |
+## 3. Rollback (só das funções, sem tocar em dados)
+1. **Antes do Build:** gravar `.lovable/snapshots/2026-12-08-pre-0007.sql` com:
+   - o corpo atual do guard (seção 1 acima);
+   - a RPC atual (já está em `.lovable/snapshots/2026-12-08-pre-0005-0007.sql`);
+   - o horário da implantação.
+2. **Rollback:** uma migration nova que só reaplica, com `CREATE OR REPLACE`, as duas funções do snapshot, mais a mesma verificação de ACL. Não executa UPDATE, INSERT nem DELETE, então nenhuma linha muda. Vínculos reivindicados ou criados depois continuam válidos, porque a versão antiga do guard só bloqueia trocas futuras de `user_id`.
+3. **Identificar reivindicações (só consulta):**
+   ```sql
+   SELECT bm.id, bm.business_id, bm.email, bm.status, bm.user_id, bm.created_at, bm.updated_at
+     FROM public.business_members bm
+    WHERE bm.user_id IS NOT NULL
+      AND bm.created_at < '<horário da implantação>'
+      AND bm.id IN (<ids com user_id nulo registrados no snapshot pré-0007>);
+   ```
+   - Uma linha criada antes da implantação, que tinha `user_id` nulo no snapshot e agora tem `user_id` preenchido, só pode ter sido reivindicada pela 0007. Linhas inseridas pela RPC têm `created_at` posterior e ficam fora.
+4. **Legítima ou indevida:** a reivindicação é legítima quando a conta existe, o e-mail confirmado dela é igual ao do convite e é a mesma empresa (a mesma regra do guard). Uma alteração indevida seria qualquer caso fora disso, o que o guard impede. Nada é revertido automaticamente; cada linha é analisada individualmente.
+5. **Reversão de dados:** quando necessária, é uma operação separada, por id, com autorização explícita. Ela fica fora da migration de rollback.
 
-## 4. RETURN antecipado
-A versão anterior do plano o tinha; na prática ele pularia `role_not_in_business`. Na versão revisada ele não existe, e todas as regras de cargo rodam. Na reivindicação, `custom_role_id` não muda, então `privileged_role_forbidden` não dispara por cargo já definido pelo dono. É o mesmo comportamento de qualquer UPDATE que não troca o cargo.
+## 4. Reconfirmação
+- **Assinaturas e retornos:** `guard_business_member_change()` retorna trigger. `join_business_with_code(_code text)` retorna TABLE(business_id uuid, business_name text, member_status text). Ambas ficam iguais.
+- **SECURITY DEFINER e `search_path ''`:** mantidos e conferidos pela verificação no fim da migration.
+- **ACLs originais:** guard executável por {postgres, service_role}; RPC por {postgres, authenticated, service_role}. `CREATE OR REPLACE` não as altera, e a verificação confirma.
+- **Escopo:** sem mudanças em RLS, `resolveAccess`, `custom_roles_guard`, migrations antigas ou frontend.
+- **`staff_members.member_id`:** preservado, porque é a mesma linha e o `id` não muda (garantido pela comparação de JSON).
+- **Convite duplicado:** inativo antes de pendente; o outro fica intocado. No caso real a conta já é dona da empresa, então não há reivindicação.
 
-## 5. Campos preservados
-É a mesma linha (`id` igual). O guard exige `business_id`, `member_role`, `custom_role_id`, `status`, `email`, `full_name`, `phone` e `avatar_url` iguais. A RPC altera só `user_id`, e `staff_members.member_id` continua apontando para o mesmo `id`.
+## 5. Testes
+Mesmos casos P1–P3, N1–N7 e D1 da versão anterior, mais:
+- **N8:** reivindicar mudando `phone`. Esperado: `user_id_immutable`.
+- **N9:** reivindicar mudando `created_at`. Esperado: `user_id_immutable`.
 
-## 6. Concorrência
-- **Mesma conta, duas chamadas simultâneas:** a trava por (empresa, conta) faz a segunda esperar. Depois o `NOT EXISTS` da segunda enxerga o vínculo já gravado (no modo padrão do Postgres, READ COMMITTED, cada comando lê uma foto nova) e ela só devolve o status. Resultado: 1 vínculo, sem erro.
-- **Contas diferentes, mesmo convite:** só a conta com o e-mail confirmado do convite pode reivindicá-lo. Se outra tentar por UPDATE direto, o guard recusa. O `FOR UPDATE` e a condição `AND user_id IS NULL` impedem reivindicar o mesmo convite duas vezes.
-- **Sem convite, duas chamadas simultâneas:** a trava serializa as duas, e `ON CONFLICT` com o índice único é a segunda barreira. Resultado: 1 vínculo.
-
-## 7. Convite duplicado
-A ordenação coloca `inativo` antes de `pendente` (empate pelo mais antigo, depois pelo id). Só a linha escolhida recebe `user_id`; a outra fica intocada e sem conta. No caso real (`marialuizasilma9@`, empresa 2b7df131), essa conta já é dona da empresa, então a RPC não reivindica nada: o `NOT EXISTS` encontra o vínculo de owner.
-
-## 8. Assinaturas, SECURITY DEFINER, search_path e ACLs
-`CREATE OR REPLACE` com as mesmas assinaturas e tipos de retorno mantém as ACLs. As duas funções continuam SECURITY DEFINER com `search_path ''`, e a verificação no fim da migration confirma isso.
-
-## 9. Testes SQL
-Os testes rodam como `authenticated`, com `set_config('request.jwt.claims', '{"sub":"<uid>","role":"authenticated"}', true)`, dentro de `BEGIN ... ROLLBACK`. Eles provam a lógica, não a persistência.
-- **P1:** a agatha (6b693965) chama a RPC com AGD-UFYKF4. Esperado: o mesmo `id` b3529e8d recebe `user_id`; status `ativo`, cargo e `staff_members.member_id` iguais.
-- **P2:** chamar P1 de novo. Esperado: continua 1 linha, sem erro.
-- **P3:** conta sem convite. Esperado: INSERT staff com status conforme a aprovação exigida pela empresa.
-- **N1:** UPDATE direto `user_id = <uid de outra conta>`. Esperado: `user_id_immutable`.
-- **N2:** reivindicar mudando o status junto. Esperado: `user_id_immutable`.
-- **N3:** reivindicar mudando o cargo junto. Esperado: `user_id_immutable`.
-- **N4:** trocar um `user_id` já preenchido. Esperado: `user_id_immutable`.
-- **N5:** e-mail da sessão diferente do convite. Esperado: `user_id_immutable`.
-- **N6:** convite owner com `user_id` nulo (criado na transação de teste). Esperado: `user_id_immutable`.
-- **N7:** alterar `business_id` na reivindicação. Esperado: `business_id_immutable`.
-- **D1:** duplicado sintético (inativo + pendente, mesmo e-mail) criado na transação de teste. Esperado: o inativo é escolhido e o pendente fica com `user_id` nulo.
-- **C1 a C3 (concorrência):** precisam de duas sessões abertas ao mesmo tempo. A ferramenta de leitura não abre duas, então ficam NÃO COMPROVADOS. Só daria para executá-los com duas conexões, e se o ambiente não permitir assumir `authenticated` (já aconteceu antes), P1 a D1 também ficam NÃO COMPROVADOS.
-- **Regressão:** Vitest e build.
-
-## 10. Escopo
-Uma migration nova (0007). Sem alterar RLS, `resolveAccess`, `custom_roles_guard`, migrations antigas ou frontend.
-
-## 11. Rollback
-1. Restaurar o guard executando o bloco da seção 1 deste plano (idêntico à 0003); salvar também em snapshot antes do Build.
-2. Restaurar a RPC executando o bloco de `.lovable/snapshots/2026-12-08-pre-0005-0007.sql`.
-3. Linhas reivindicadas: antes da 0007, gravar no snapshot os 4 ids com `user_id` nulo (c3a06dde, 5eb0d81a, 144fbde7, b3529e8d). Para reverter, `UPDATE business_members SET user_id = NULL WHERE id IN (esses ids) AND user_id IS NOT NULL`. Vínculos criados por INSERT depois da 0007 não são afetados.
+Limitações:
+- Os testes rodam dentro de transação com ROLLBACK: provam a lógica, não a persistência.
+- A concorrência (C1–C3) precisa de duas sessões simultâneas e fica NÃO COMPROVADA nesta ferramenta.
+- Se o ambiente não permitir assumir `authenticated`, todos esses testes ficam NÃO COMPROVADOS.
 
 ## Classificação
 | Item | Classificação |
 |---|---|
-| 1 Corpo atual | APROVADO |
-| 2 Versão proposta | APROVADO (revisada) |
-| 3 Comparação | APROVADO |
-| 4 RETURN antecipado | REPROVADO na versão anterior; APROVADO na revisada |
-| 5 Campos preservados | APROVADO (estático) |
-| 6 Concorrência | APROVADO (estático); NÃO COMPROVADO por execução |
-| 7 Duplicado | APROVADO (estático); NÃO COMPROVADO por execução |
-| 8 Assinaturas, SECURITY DEFINER, search_path e ACLs | APROVADO (estático; verificação na migration) |
-| 9 Testes | NÃO COMPROVADO (não executados) |
-| 10 Escopo | APROVADO |
-| 11 Rollback | APROVADO |
+| Proteção integral das colunas (comparação JSON) | APROVADO (estático) |
+| Regras atuais do guard executadas | APROVADO (estático) |
+| Rollback só das funções, sem alterar dados | APROVADO |
+| Identificação individual de reivindicações | APROVADO |
+| Assinaturas, SECURITY DEFINER, search_path e ACLs | APROVADO (estático; verificação na migration) |
+| RLS, resolveAccess, custom_roles_guard e migrations antigas intactos | APROVADO |
+| staff_members.member_id | APROVADO (estático) |
+| Convite duplicado | APROVADO (estático); NÃO COMPROVADO por execução |
+| Concorrência | NÃO COMPROVADO por execução |
+| Testes positivos e negativos | NÃO COMPROVADO (não executados) |
 
 ## Estimativa
-Implementação 1–2 créditos e testes 1–2, total 2–4. Acumulado previsto: ~5–7 de 15.
+Implementação 1–2 créditos, testes 1–2, total 2–4. Acumulado previsto: ~5–7 de 15.
