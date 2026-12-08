@@ -1,36 +1,46 @@
-# AGENDLy — Desbloqueio seguro do E3 (convites pendentes)
+# AGENDLy — Revisão final do E3 (somente leitura, 08/12/2026)
 
-## Estado confirmado (leitura de 08/12/2026)
-Convites sem conta (`user_id` nulo), todos `member_role = staff`, com cargo e com 1 `staff_members.member_id` cada:
-| Empresa | E-mail | Status | Criado |
-|---|---|---|---|
-| 2b7df131 | marialuizasima9@ | pendente | 12:09 |
-| 2b7df131 | marialuizasilma9@ | pendente | 12:11 |
-| 2b7df131 | marialuizasilma9@ | inativo | 12:13 |
-| 7f421524 | agatha.queiroz111@ | ativo | 14:11 |
-- O duplicado é o par `marialuizasilma9@` na empresa 2b7df131 (pendente + inativo). Essa conta já é dona dessa empresa, então o vínculo existente faz a função sair sem reivindicar nada.
+Verificado no banco: `guard_business_member_change()` não recebe argumentos, é SECURITY DEFINER, tem `search_path=""` e pode ser executada por {postgres, service_role}. `join_business_with_code(_code text)` é SECURITY DEFINER, tem `search_path=""` e pode ser executada por {postgres, authenticated, service_role}. Os convites e o duplicado são os mesmos da leitura anterior.
 
-## Existe alternativa sem mexer no guard?
-Não, nenhuma segura:
-- Inserir uma linha nova e apagar o convite: perde `staff_members.member_id`, apaga um convite (proibido) e o guard barra cargo privilegiado.
-- Flag de sessão (`set_config`) lida pelo guard: também altera o guard e confia num sinal, não nos dados. É mais fraca que verificar e-mail e conta dentro do próprio guard.
-A proposta é uma exceção estreita no guard, verificada com dados do banco.
+## 1. Versão atual completa do guard
+```sql
+CREATE OR REPLACE FUNCTION public.guard_business_member_change()
+ RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path TO ''
+AS $function$
+DECLARE _uid uuid := auth.uid(); _ref uuid; _is_real_owner boolean; _priv boolean := false;
+BEGIN
+  IF _uid IS NULL THEN RETURN NEW; END IF;
+  IF TG_OP = 'UPDATE' THEN
+    IF NEW.business_id IS DISTINCT FROM OLD.business_id THEN RAISE EXCEPTION 'business_id_immutable'; END IF;
+    IF NEW.user_id IS DISTINCT FROM OLD.user_id THEN RAISE EXCEPTION 'user_id_immutable'; END IF;
+    _ref := OLD.business_id;
+  ELSE
+    _ref := NEW.business_id;
+  END IF;
+  SELECT EXISTS (SELECT 1 FROM public.businesses b WHERE b.id = _ref AND b.user_id = _uid)
+    INTO _is_real_owner;
+  IF NEW.custom_role_id IS NOT NULL THEN
+    SELECT COALESCE((cr.permissions->>'manage_staff')::boolean, false)
+        OR COALESCE((cr.permissions->>'manage_settings')::boolean, false)
+      INTO _priv FROM public.custom_roles cr
+     WHERE cr.id = NEW.custom_role_id AND cr.business_id = _ref;
+    IF NOT FOUND THEN RAISE EXCEPTION 'role_not_in_business'; END IF;
+  END IF;
+  IF TG_OP = 'UPDATE' AND OLD.member_role = 'owner' THEN
+    IF NOT _is_real_owner THEN RAISE EXCEPTION 'owner_member_protected'; END IF;
+    IF NEW.member_role <> 'owner' THEN RAISE EXCEPTION 'owner_demotion_forbidden'; END IF;
+  END IF;
+  IF _is_real_owner THEN RETURN NEW; END IF;
+  IF NEW.member_role = 'owner' THEN RAISE EXCEPTION 'owner_role_forbidden'; END IF;
+  IF _priv AND (TG_OP = 'INSERT' OR NEW.custom_role_id IS DISTINCT FROM OLD.custom_role_id) THEN
+    RAISE EXCEPTION 'privileged_role_forbidden';
+  END IF;
+  RETURN NEW;
+END $function$
+```
 
-## Proposta (uma migration nova, 0007)
-1. Guard (`CREATE OR REPLACE`, mesmo nome, `SECURITY DEFINER`, `search_path ''`, ACL preservada): no UPDATE, antes de `user_id_immutable`, aceita só se TODAS as condições valerem:
-   - `OLD.user_id IS NULL` e `NEW.user_id = auth.uid()`;
-   - `OLD.member_role <> 'owner'`;
-   - e-mail de `auth.users` da sessão confirmado e igual (sem maiúsculas/espaços) a `OLD.email`;
-   - todas as demais colunas iguais (`business_id`, `member_role`, `custom_role_id`, `status`, `email`, `full_name`, `phone`, `avatar_url`); só `updated_at` pode mudar.
-   Fora disso, comportamento atual idêntico.
-2. `join_business_with_code`: depois de validar código e perfil:
-   - se já existe vínculo da conta nessa empresa → só retorna o status (nada muda);
-   - senão busca convites com a mesma empresa, `user_id IS NULL`, mesmo e-mail confirmado da sessão e não-owner, com `FOR UPDATE`;
-   - vários → escolhe o mais restritivo (inativo > pendente > ativo; empate: o mais antigo), preenche só `user_id`, e os outros ficam intocados sem conta, portanto sem acesso;
-   - nenhum → INSERT atual.
-   - `member_role`, `status`, cargo e `staff_members.member_id` ficam preservados (é a mesma linha). O índice único impede segundo vínculo da conta.
-
-## SQL exato proposto
+## 2. Versão proposta completa do guard (revisada: sem RETURN antecipado)
+A versão anterior do plano tinha um `RETURN NEW` antecipado. Ela foi trocada: a exceção agora só deixa de lançar `user_id_immutable`, e todas as verificações seguintes continuam rodando.
 ```sql
 CREATE OR REPLACE FUNCTION public.guard_business_member_change()
  RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path TO ''
@@ -41,29 +51,34 @@ BEGIN
   IF TG_OP = 'UPDATE' THEN
     IF NEW.business_id IS DISTINCT FROM OLD.business_id THEN RAISE EXCEPTION 'business_id_immutable'; END IF;
     IF NEW.user_id IS DISTINCT FROM OLD.user_id THEN
-      -- Única exceção: a própria conta reivindica um convite não-owner com o seu e-mail confirmado.
       SELECT pg_catalog.lower(pg_catalog.btrim(u.email)) INTO _mail
         FROM auth.users u WHERE u.id = _uid AND u.email_confirmed_at IS NOT NULL;
-      IF OLD.user_id IS NULL AND NEW.user_id = _uid AND OLD.member_role <> 'owner'
-         AND _mail IS NOT NULL AND _mail = pg_catalog.lower(pg_catalog.btrim(OLD.email))
-         AND NEW.member_role = OLD.member_role AND NEW.status = OLD.status
-         AND NEW.custom_role_id IS NOT DISTINCT FROM OLD.custom_role_id
-         AND NEW.email = OLD.email AND NEW.full_name = OLD.full_name
-         AND NEW.phone = OLD.phone AND NEW.avatar_url = OLD.avatar_url THEN
-        RETURN NEW;
+      IF NOT (OLD.user_id IS NULL
+              AND NEW.user_id = _uid
+              AND OLD.member_role <> 'owner'
+              AND _mail IS NOT NULL
+              AND _mail = pg_catalog.lower(pg_catalog.btrim(OLD.email))
+              AND NEW.member_role = OLD.member_role
+              AND NEW.status = OLD.status
+              AND NEW.custom_role_id IS NOT DISTINCT FROM OLD.custom_role_id
+              AND NEW.email = OLD.email
+              AND NEW.full_name = OLD.full_name
+              AND NEW.phone = OLD.phone
+              AND NEW.avatar_url = OLD.avatar_url) THEN
+        RAISE EXCEPTION 'user_id_immutable';
       END IF;
-      RAISE EXCEPTION 'user_id_immutable';
     END IF;
     _ref := OLD.business_id;
   ELSE
     _ref := NEW.business_id;
   END IF;
-  -- restante idêntico à versão atual (owner real, cargo da empresa, owner protegido, cargos privilegiados)
-  SELECT EXISTS (SELECT 1 FROM public.businesses b WHERE b.id = _ref AND b.user_id = _uid) INTO _is_real_owner;
+  SELECT EXISTS (SELECT 1 FROM public.businesses b WHERE b.id = _ref AND b.user_id = _uid)
+    INTO _is_real_owner;
   IF NEW.custom_role_id IS NOT NULL THEN
     SELECT COALESCE((cr.permissions->>'manage_staff')::boolean, false)
         OR COALESCE((cr.permissions->>'manage_settings')::boolean, false)
-      INTO _priv FROM public.custom_roles cr WHERE cr.id = NEW.custom_role_id AND cr.business_id = _ref;
+      INTO _priv FROM public.custom_roles cr
+     WHERE cr.id = NEW.custom_role_id AND cr.business_id = _ref;
     IF NOT FOUND THEN RAISE EXCEPTION 'role_not_in_business'; END IF;
   END IF;
   IF TG_OP = 'UPDATE' AND OLD.member_role = 'owner' THEN
@@ -77,7 +92,10 @@ BEGIN
   END IF;
   RETURN NEW;
 END $function$;
+```
 
+## 2b. Versão proposta completa da RPC (com trava contra corrida)
+```sql
 CREATE OR REPLACE FUNCTION public.join_business_with_code(_code text)
  RETURNS TABLE(business_id uuid, business_name text, member_status text)
  LANGUAGE plpgsql SECURITY DEFINER SET search_path TO ''
@@ -86,10 +104,13 @@ DECLARE _uid uuid := auth.uid(); _b record; _email text; _name text; _mail text;
 BEGIN
   IF _uid IS NULL THEN RAISE EXCEPTION 'not_authenticated' USING ERRCODE = '28000'; END IF;
   SELECT b.id, b.name, b.require_staff_approval INTO _b FROM public.businesses b
-   WHERE pg_catalog.upper(pg_catalog.btrim(b.access_code)) = pg_catalog.upper(pg_catalog.btrim(_code)) LIMIT 1;
+   WHERE pg_catalog.upper(pg_catalog.btrim(b.access_code)) = pg_catalog.upper(pg_catalog.btrim(_code))
+   LIMIT 1;
   IF NOT FOUND THEN RAISE EXCEPTION 'invalid_code' USING ERRCODE = 'P0002'; END IF;
   SELECT p.email, p.full_name INTO _email, _name FROM public.profiles p WHERE p.id = _uid;
   IF NOT FOUND THEN RAISE EXCEPTION 'profile_missing' USING ERRCODE = 'P0002'; END IF;
+
+  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(_b.id::text || ':' || _uid::text, 0));
 
   IF NOT EXISTS (SELECT 1 FROM public.business_members bm WHERE bm.business_id = _b.id AND bm.user_id = _uid) THEN
     SELECT pg_catalog.lower(pg_catalog.btrim(u.email)) INTO _mail
@@ -98,11 +119,12 @@ BEGIN
       SELECT bm.id INTO _inv FROM public.business_members bm
        WHERE bm.business_id = _b.id AND bm.user_id IS NULL AND bm.member_role <> 'owner'
          AND pg_catalog.lower(pg_catalog.btrim(bm.email)) = _mail
-       ORDER BY CASE bm.status WHEN 'inativo' THEN 0 WHEN 'pendente' THEN 1 ELSE 2 END, bm.created_at
-       LIMIT 1 FOR UPDATE;
+       ORDER BY CASE bm.status WHEN 'inativo' THEN 0 WHEN 'pendente' THEN 1 ELSE 2 END, bm.created_at, bm.id
+       LIMIT 1
+       FOR UPDATE;
     END IF;
     IF _inv IS NOT NULL THEN
-      UPDATE public.business_members SET user_id = _uid, updated_at = pg_catalog.now() WHERE id = _inv;
+      UPDATE public.business_members SET user_id = _uid WHERE id = _inv AND user_id IS NULL;
     ELSE
       INSERT INTO public.business_members (business_id, user_id, member_role, custom_role_id, email, full_name, status)
       VALUES (_b.id, _uid, 'staff', NULL, _email, _name,
@@ -115,26 +137,77 @@ BEGIN
     FROM public.business_members bm WHERE bm.business_id = _b.id AND bm.user_id = _uid;
 END $function$;
 ```
-`CREATE OR REPLACE` mantém as ACLs atuais: guard só postgres/service_role; RPC só authenticated/service_role. A migration confere isso no final.
+- O `UPDATE` não mexe em `updated_at`, então todas as colunas exceto `user_id` ficam exatamente como estavam.
+- A migration termina com uma verificação de ACL. Ela falha se `anon` ou PUBLIC ganharem EXECUTE, ou se `authenticated` perder EXECUTE na RPC.
 
-## Objetos afetados
-Somente `guard_business_member_change()` e `join_business_with_code(text)`. Sem RLS, sem `resolveAccess`, sem `custom_roles_guard`, sem migrations antigas, sem excluir convites, sem frontend.
+## 3. Comparação das regras do guard
+| Regra | Situação |
+|---|---|
+| Sem sessão (`auth.uid()` nulo) passa | Preservada |
+| `business_id_immutable` | Preservada |
+| `user_id_immutable` | Alterada: deixa de lançar só no caso estreito da reivindicação; nos demais casos, idêntica |
+| Owner real reconhecido por `businesses.user_id` | Preservada |
+| `role_not_in_business` | Preservada (agora também roda na reivindicação) |
+| `owner_member_protected` / `owner_demotion_forbidden` | Preservadas |
+| `owner_role_forbidden` | Preservada |
+| `privileged_role_forbidden` | Preservada |
+| Regras ignoradas | Nenhuma |
 
-## Riscos
-- Um gerente (manage_staff) poderia, por UPDATE direto, reivindicar um convite com o próprio e-mail na própria empresa. É o mesmo efeito do código e não muda cargo nem status.
-- Convite com e-mail digitado errado (ex.: `marialuizasima9@`) nunca é reivindicado; a conta entra como vínculo novo. Fica como está.
-- Convite `ativo` reivindicado dá acesso imediato, porque o dono já definiu esse status. Isso preserva a decisão dele.
+## 4. RETURN antecipado
+A versão anterior do plano o tinha; na prática ele pularia `role_not_in_business`. Na versão revisada ele não existe, e todas as regras de cargo rodam. Na reivindicação, `custom_role_id` não muda, então `privileged_role_forbidden` não dispara por cargo já definido pelo dono. É o mesmo comportamento de qualquer UPDATE que não troca o cargo.
 
-## Rollback
-Reaplicar as duas funções do snapshot (o guard vem da 0003, a RPC está em `.lovable/snapshots/2026-12-08-pre-0005-0007.sql`). Linhas reivindicadas podem voltar a `user_id = NULL` com a lista de IDs que a verificação registrar.
+## 5. Campos preservados
+É a mesma linha (`id` igual). O guard exige `business_id`, `member_role`, `custom_role_id`, `status`, `email`, `full_name`, `phone` e `avatar_url` iguais. A RPC altera só `user_id`, e `staff_members.member_id` continua apontando para o mesmo `id`.
 
-## Testes
-Os testes SQL rodam dentro de transação com `ROLLBACK`, simulando a sessão com `set_config('request.jwt.claims', ...)` e `SET LOCAL ROLE authenticated`. Se o ambiente não permitir, ficam NÃO VALIDADOS.
-- Positivos: convite da agatha (7f421524) reivindicado com o mesmo id, status `ativo`, cargo e `staff_members.member_id` iguais; segunda chamada não cria linha.
-- Negativos: e-mail diferente → `user_id_immutable`; convite owner; `user_id` para outra conta; trocar `user_id` já preenchido; mudar status/cargo junto com a reivindicação; outra empresa; e-mail não confirmado → INSERT normal, convite intocado.
-- Duplicado: escolhe o inativo; o pendente fica sem conta; continua 1 vínculo da conta por empresa.
-- Regressão: Vitest e build.
-- Testes de navegador com conta logada: NÃO VALIDADOS.
+## 6. Concorrência
+- **Mesma conta, duas chamadas simultâneas:** a trava por (empresa, conta) faz a segunda esperar. Depois o `NOT EXISTS` da segunda enxerga o vínculo já gravado (no modo padrão do Postgres, READ COMMITTED, cada comando lê uma foto nova) e ela só devolve o status. Resultado: 1 vínculo, sem erro.
+- **Contas diferentes, mesmo convite:** só a conta com o e-mail confirmado do convite pode reivindicá-lo. Se outra tentar por UPDATE direto, o guard recusa. O `FOR UPDATE` e a condição `AND user_id IS NULL` impedem reivindicar o mesmo convite duas vezes.
+- **Sem convite, duas chamadas simultâneas:** a trava serializa as duas, e `ON CONFLICT` com o índice único é a segunda barreira. Resultado: 1 vínculo.
+
+## 7. Convite duplicado
+A ordenação coloca `inativo` antes de `pendente` (empate pelo mais antigo, depois pelo id). Só a linha escolhida recebe `user_id`; a outra fica intocada e sem conta. No caso real (`marialuizasilma9@`, empresa 2b7df131), essa conta já é dona da empresa, então a RPC não reivindica nada: o `NOT EXISTS` encontra o vínculo de owner.
+
+## 8. Assinaturas, SECURITY DEFINER, search_path e ACLs
+`CREATE OR REPLACE` com as mesmas assinaturas e tipos de retorno mantém as ACLs. As duas funções continuam SECURITY DEFINER com `search_path ''`, e a verificação no fim da migration confirma isso.
+
+## 9. Testes SQL
+Os testes rodam como `authenticated`, com `set_config('request.jwt.claims', '{"sub":"<uid>","role":"authenticated"}', true)`, dentro de `BEGIN ... ROLLBACK`. Eles provam a lógica, não a persistência.
+- **P1:** a agatha (6b693965) chama a RPC com AGD-UFYKF4. Esperado: o mesmo `id` b3529e8d recebe `user_id`; status `ativo`, cargo e `staff_members.member_id` iguais.
+- **P2:** chamar P1 de novo. Esperado: continua 1 linha, sem erro.
+- **P3:** conta sem convite. Esperado: INSERT staff com status conforme a aprovação exigida pela empresa.
+- **N1:** UPDATE direto `user_id = <uid de outra conta>`. Esperado: `user_id_immutable`.
+- **N2:** reivindicar mudando o status junto. Esperado: `user_id_immutable`.
+- **N3:** reivindicar mudando o cargo junto. Esperado: `user_id_immutable`.
+- **N4:** trocar um `user_id` já preenchido. Esperado: `user_id_immutable`.
+- **N5:** e-mail da sessão diferente do convite. Esperado: `user_id_immutable`.
+- **N6:** convite owner com `user_id` nulo (criado na transação de teste). Esperado: `user_id_immutable`.
+- **N7:** alterar `business_id` na reivindicação. Esperado: `business_id_immutable`.
+- **D1:** duplicado sintético (inativo + pendente, mesmo e-mail) criado na transação de teste. Esperado: o inativo é escolhido e o pendente fica com `user_id` nulo.
+- **C1 a C3 (concorrência):** precisam de duas sessões abertas ao mesmo tempo. A ferramenta de leitura não abre duas, então ficam NÃO COMPROVADOS. Só daria para executá-los com duas conexões, e se o ambiente não permitir assumir `authenticated` (já aconteceu antes), P1 a D1 também ficam NÃO COMPROVADOS.
+- **Regressão:** Vitest e build.
+
+## 10. Escopo
+Uma migration nova (0007). Sem alterar RLS, `resolveAccess`, `custom_roles_guard`, migrations antigas ou frontend.
+
+## 11. Rollback
+1. Restaurar o guard executando o bloco da seção 1 deste plano (idêntico à 0003); salvar também em snapshot antes do Build.
+2. Restaurar a RPC executando o bloco de `.lovable/snapshots/2026-12-08-pre-0005-0007.sql`.
+3. Linhas reivindicadas: antes da 0007, gravar no snapshot os 4 ids com `user_id` nulo (c3a06dde, 5eb0d81a, 144fbde7, b3529e8d). Para reverter, `UPDATE business_members SET user_id = NULL WHERE id IN (esses ids) AND user_id IS NOT NULL`. Vínculos criados por INSERT depois da 0007 não são afetados.
+
+## Classificação
+| Item | Classificação |
+|---|---|
+| 1 Corpo atual | APROVADO |
+| 2 Versão proposta | APROVADO (revisada) |
+| 3 Comparação | APROVADO |
+| 4 RETURN antecipado | REPROVADO na versão anterior; APROVADO na revisada |
+| 5 Campos preservados | APROVADO (estático) |
+| 6 Concorrência | APROVADO (estático); NÃO COMPROVADO por execução |
+| 7 Duplicado | APROVADO (estático); NÃO COMPROVADO por execução |
+| 8 Assinaturas, SECURITY DEFINER, search_path e ACLs | APROVADO (estático; verificação na migration) |
+| 9 Testes | NÃO COMPROVADO (não executados) |
+| 10 Escopo | APROVADO |
+| 11 Rollback | APROVADO |
 
 ## Estimativa
-Implementação 1–2 créditos; testes e verificação 1–2. Total 2–4 (acumulado ~5–7 de 15).
+Implementação 1–2 créditos e testes 1–2, total 2–4. Acumulado previsto: ~5–7 de 15.
