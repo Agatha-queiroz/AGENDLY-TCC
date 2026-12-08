@@ -1,34 +1,47 @@
-# AGENDLy — Correção prioritária do MVP (versão reduzida, teto de 15 créditos)
+# AGENDLy — Correção prioritária do MVP (escopo reduzido E1–E5, revisão final)
 
-## Estado confirmado agora (leitura de 08/12/2026)
-- 3 empresas, cada dono com uma só empresa: dá para preencher `business_id` pelo dono sem suposições.
-- 9 agendamentos sem `business_id`; 1 par de agendamentos sobrepostos (mesmo profissional, ativos); 0 com fim ≤ início; status em uso: só `agendado`.
-- Já existem e serão reaproveitados, sem alteração: `resolveAccess` (sem owner por `account_type`), `business_members_guard`, `custom_roles_guard` (0004), `join_business_with_code`, índice único de vínculo.
-- Tabelas operacionais (clients, services, staff_members, appointments, tasks, time_blocks) ainda usam só `auth.uid() = user_id`: o isolamento entre empresas existe, mas funcionário ativo não enxerga nada da empresa.
+## Estado confirmado (leitura de 08/12/2026)
+- 3 empresas; cada dono tem uma só empresa.
+- 9 agendamentos sem `business_id`; 1 par sobreposto ativo; 0 com fim ≤ início; status em uso: `agendado`.
+- `staff_members`: todos com `business_id`; nenhum com dono divergente da empresa.
+- Convites sem conta (`user_id` nulo): 2 pendentes; existe 1 caso de convite duplicado (mesma empresa + mesmo e-mail).
+- Reaproveitados sem alteração: `resolveAccess`, `business_members_guard`, `custom_roles_guard` (0004), índice único de vínculo.
 
-## Por que a versão completa não cabe
-O documento inteiro (RLS por permissão em 6 tabelas, telas guiadas por permissão, funções transacionais de funcionários, disponibilidade completa, histórico, limite de tentativas) estima 45–70 créditos. Pela regra do item 2, segue a versão reduzida.
+## E1 — Migration 0005: conflito e integridade do agendamento (4–5 créditos)
+Trigger BEFORE INSERT OR UPDATE em `appointments` (SECURITY DEFINER, `search_path=''`):
+1. Exige `end_time > start_time`.
+2. Empresa de cada relacionamento, lida no banco (nunca do cliente, e-mail ou frontend):
+   - profissional: `staff_members.business_id`;
+   - cliente e serviço (ainda sem `business_id`): empresa do dono, `businesses.user_id = clients.user_id / services.user_id` (único por dono, confirmado).
+   - Todos devem coincidir com `appointments.business_id`; senão `appointment_business_mismatch`.
+3. Conflito:
+   - Só verifica se for INSERT ou se mudar `staff_id`, `appointment_date`, `start_time`, `end_time` ou se o status sair de `cancelado`. Editar descrição/status de um agendamento do par antigo não é bloqueado.
+   - Antes da checagem: `pg_advisory_xact_lock(hashtextextended(staff_id::text || appointment_date::text, 0))`.
+   - Checa `start < outro.end AND outro.start < end`, mesmo profissional/dia, `status <> 'cancelado'`, `id <> NEW.id`. Erro `appointment_conflict`.
+   - O par antigo continua gravado.
+4. Concorrência: o trigger roda dentro da transação do INSERT/UPDATE, e o lock vale até o commit. Uma segunda requisição para o mesmo profissional/dia espera, e depois vê a linha já confirmada (READ COMMITTED lê nova foto a cada comando), então não há dois gravados em conflito. Mudança de profissional/dia trava as duas chaves em ordem fixa, para evitar deadlock.
 
-## Escopo reduzido (ordem de execução)
-| Etapa | Conteúdo | Créditos |
-|---|---|---|
-| E1 | Migration 0005: proteção de conflito no banco (trigger com bloqueio por profissional/dia; ignora cancelados; exige fim > início; exige cliente, serviço e profissional da mesma empresa). O par sobreposto existente é preservado e listado, não apagado | 4–5 |
-| E2 | Migration 0006: preencher `business_id` dos 9 agendamentos pela empresa do dono; trigger que preenche/valida `business_id` em novos agendamentos | 2–3 |
-| E3 | `join_business_with_code`: reaproveitar convite pendente do mesmo e-mail (`user_id` nulo) em vez de criar linha duplicada | 2–3 |
-| E4 | Agenda: mensagem clara quando o banco recusar por conflito; remover seleção automática do primeiro cliente | 1–2 |
-| E5 | Testes: unitários de mensagem de erro, build, typecheck; verificação SQL das funções e dos dados após cada migration | 1–2 |
-| **Total** | | **10–15** |
+## E2 — Migration 0006: `business_id` dos agendamentos (2 créditos)
+- Preenche os 9 nulos com a empresa do dono (`appointments.user_id → businesses.user_id`). Só preenche nulos e guarda a lista de IDs para reverter.
+- O trigger da E1 também preenche `business_id` nulo da mesma forma antes de validar.
 
-Rollback: cada migration acompanha snapshot e SQL de reversão (DROP TRIGGER/FUNCTION; o backfill só preenche nulos, reversível pela lista de IDs salva).
+## E3 — Migration 0007: convite pendente na entrada por código (2–3 créditos)
+Nova versão de `join_business_with_code` (CREATE OR REPLACE; 0003 fica intacta):
+- E-mail vem de `auth.users` da sessão (`auth.uid()`), não do cliente.
+- Procura `business_members` com `business_id` = empresa do código, `user_id IS NULL`, `lower(email)` = e-mail da sessão, `member_role <> 'owner'`, com `FOR UPDATE`.
+- Exatamente 1 → preenche só `user_id` (mantém cargo e status definidos pelo dono; o trigger guard continua valendo). Mais de 1 (caso duplicado) → usa o mais antigo e não mexe nos outros. Nenhum → comportamento atual (insere staff pendente/ativo).
+- Já vinculado → não faz nada. Não toca vínculos de outras empresas.
 
-## Fica PENDENTE (fora do orçamento)
-- Liberar dados da empresa para funcionários por permissão (`view_agenda`, `edit_agenda`, `manage_clients` etc.) via RLS — exige `business_id` em clients/services/tasks/time_blocks.
-- Menu e telas guiados por permissão; `view_finances`/`view_reports`.
-- Jornada, intervalos, folgas, feriados e `buffer_minutes` bloqueando reservas.
-- Funções transacionais de ativar/inativar funcionário; histórico/preço congelado; limite de tentativas do código.
-- Testes com contas logadas (CT-01 a CT-16): continuam NÃO VALIDADOS sem contas de teste confirmadas.
+## E4 — Agenda (1–2 créditos)
+- Mensagens claras para `appointment_conflict`, `appointment_business_mismatch` e horário inválido.
+- Sem cliente pré-selecionado no novo agendamento.
 
-## Detalhes técnicos
-- Conflito: trigger BEFORE INSERT/UPDATE em `appointments` com `pg_advisory_xact_lock(hashtext(staff_id||date))` e checagem `start < other.end AND other.start < end AND status <> 'cancelado'`; erro `appointment_conflict`. Trigger em vez de EXCLUDE para não falhar no par já existente.
-- Mesma empresa: checagem via dono (`clients.user_id`, `services.user_id`, `staff_members.business_id`) enquanto essas tabelas não têm `business_id`.
-- Nenhuma migration antiga alterada; nenhuma RLS enfraquecida; sem publicação.
+## E5 — Testes (2 créditos)
+- Unitário do mapeamento de erros; build e typecheck.
+- SQL após cada migration: funções/trigger existem, 0 agendamentos sem `business_id`, par antigo preservado.
+- Conflito simultâneo e convite com conta real: NÃO VALIDADO sem contas de teste (rodaremos só se houver sessão).
+
+## Total: 11–14 créditos (teto 15). Todas as etapas cabem.
+
+## Rollback
+Snapshot das funções atuais; DROP do trigger/função novos; restaurar `join_business_with_code` da 0003; zerar `business_id` só nos IDs salvos.
