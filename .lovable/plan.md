@@ -139,19 +139,35 @@ BEGIN
 END $function$;
 
 DO $$
+DECLARE
+  _g oid := 'public.guard_business_member_change()'::regprocedure;
+  _j oid := 'public.join_business_with_code(text)'::regprocedure;
+  _bad text := '';
 BEGIN
-  IF has_function_privilege('anon', 'public.join_business_with_code(text)', 'EXECUTE')
-     OR has_function_privilege('anon', 'public.guard_business_member_change()', 'EXECUTE')
-     OR has_function_privilege('authenticated', 'public.guard_business_member_change()', 'EXECUTE')
-     OR NOT has_function_privilege('authenticated', 'public.join_business_with_code(text)', 'EXECUTE')
-     OR NOT (SELECT bool_and(prosecdef AND proconfig = ARRAY['search_path=""'])
-             FROM pg_proc WHERE oid IN ('public.join_business_with_code(text)'::regprocedure,
-                                        'public.guard_business_member_change()'::regprocedure)) THEN
-    RAISE EXCEPTION '0007: ACL ou propriedades de segurança divergentes';
+  -- Efetivo (inclui herança de PUBLIC e de papéis-membro)
+  IF NOT has_function_privilege('postgres', _g, 'EXECUTE')      THEN _bad := _bad || ' guard:postgres-ausente'; END IF;
+  IF NOT has_function_privilege('service_role', _g, 'EXECUTE')  THEN _bad := _bad || ' guard:service_role-ausente'; END IF;
+  IF has_function_privilege('anon', _g, 'EXECUTE')              THEN _bad := _bad || ' guard:anon'; END IF;
+  IF has_function_privilege('authenticated', _g, 'EXECUTE')     THEN _bad := _bad || ' guard:authenticated'; END IF;
+  IF NOT has_function_privilege('postgres', _j, 'EXECUTE')      THEN _bad := _bad || ' rpc:postgres-ausente'; END IF;
+  IF NOT has_function_privilege('authenticated', _j, 'EXECUTE') THEN _bad := _bad || ' rpc:authenticated-ausente'; END IF;
+  IF NOT has_function_privilege('service_role', _j, 'EXECUTE')  THEN _bad := _bad || ' rpc:service_role-ausente'; END IF;
+  IF has_function_privilege('anon', _j, 'EXECUTE')              THEN _bad := _bad || ' rpc:anon'; END IF;
+  -- PUBLIC explícito: proacl NULL significa default (PUBLIC tem EXECUTE); grantee 0 = PUBLIC
+  IF EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid IN (_g, _j) AND p.proacl IS NULL)
+     OR EXISTS (SELECT 1 FROM pg_proc p, aclexplode(p.proacl) a
+                WHERE p.oid IN (_g, _j) AND a.grantee = 0 AND a.privilege_type = 'EXECUTE') THEN
+    _bad := _bad || ' PUBLIC';
   END IF;
+  -- Propriedades de segurança
+  IF NOT (SELECT bool_and(p.prosecdef AND p.proconfig = ARRAY['search_path=""'])
+            FROM pg_proc p WHERE p.oid IN (_g, _j)) THEN
+    _bad := _bad || ' secdef/search_path';
+  END IF;
+  IF _bad <> '' THEN RAISE EXCEPTION '0007 abortada, ACL/propriedades divergentes:%', _bad; END IF;
 END $$;
 ```
-A função `has_function_privilege` também enxerga o EXECUTE herdado de PUBLIC. Se qualquer verificação falhar, a migration inteira é desfeita.
+`has_function_privilege` mede o privilégio efetivo, incluindo o herdado de PUBLIC. A checagem de `proacl` pega o PUBLIC explícito e o padrão (ACL nula). A migration não concede nem revoga nada: se houver divergência, ela falha por inteiro e as duas funções voltam ao que eram.
 
 ## 3. Rollback (só das funções, sem tocar em dados)
 1. **Antes do Build:** gravar `.lovable/snapshots/2026-12-08-pre-0007.sql` com:
@@ -159,16 +175,19 @@ A função `has_function_privilege` também enxerga o EXECUTE herdado de PUBLIC.
    - a RPC atual (já está em `.lovable/snapshots/2026-12-08-pre-0005-0007.sql`);
    - o horário da implantação.
 2. **Rollback:** uma migration nova que só reaplica, com `CREATE OR REPLACE`, as duas funções do snapshot, mais a mesma verificação de ACL. Não executa UPDATE, INSERT nem DELETE, então nenhuma linha muda. Vínculos reivindicados ou criados depois continuam válidos, porque a versão antiga do guard só bloqueia trocas futuras de `user_id`.
-3. **Identificar reivindicações (só consulta):**
+3. **Identificar candidatas a reivindicação (só consulta):**
    ```sql
-   SELECT bm.id, bm.business_id, bm.email, bm.status, bm.user_id, bm.created_at, bm.updated_at
+   SELECT bm.id, bm.business_id, bm.email, bm.status, bm.member_role,
+          bm.user_id, bm.created_at, bm.updated_at
      FROM public.business_members bm
-    WHERE bm.user_id IS NOT NULL
-      AND bm.created_at < '<horário da implantação>'
-      AND bm.id IN (<ids com user_id nulo registrados no snapshot pré-0007>);
+    WHERE bm.id IN (<ids com user_id nulo no snapshot pré-0007>)  -- user_id era nulo
+      AND bm.user_id IS NOT NULL                                  -- agora preenchido
+      AND bm.created_at < '<horário da implantação>'::timestamptz -- já existia
+      AND bm.updated_at >= '<horário da implantação>'::timestamptz -- mudou depois
+    ORDER BY bm.updated_at;
    ```
-   - Uma linha criada antes da implantação, que tinha `user_id` nulo no snapshot e agora tem `user_id` preenchido, só pode ter sido reivindicada pela 0007. Linhas inseridas pela RPC têm `created_at` posterior e ficam fora.
-4. **Legítima ou indevida:** a reivindicação é legítima quando a conta existe, o e-mail confirmado dela é igual ao do convite e é a mesma empresa (a mesma regra do guard). Uma alteração indevida seria qualquer caso fora disso, o que o guard impede. Nada é revertido automaticamente; cada linha é analisada individualmente.
+   - O resultado são **candidatas**, não prova de reivindicação pela 0007: o dono ou gerente (`manage_staff`), operações administrativas ou o `service_role` também podem alterar essas linhas.
+4. **Confirmação individual:** para cada candidata, conferir se a conta em `user_id` tem e-mail confirmado igual ao do convite, se a empresa é a mesma e se `member_role`, `status` e `custom_role_id` continuam iguais ao snapshot. Só depois decidir se era legítima.
 5. **Reversão de dados:** quando necessária, é uma operação separada, por id, com autorização explícita. Ela fica fora da migration de rollback.
 
 ## 4. Reconfirmação
