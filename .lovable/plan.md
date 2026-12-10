@@ -6,6 +6,16 @@
 - `staff_members`: todos com `business_id`. `time_blocks`: todos com dono que possui empresa.
 - Já existem e serão reaproveitados: `resolveAccess`, `join_business_with_code`, `business_members_guard`, `custom_roles_guard`, `appointments_guard` (0005), FK RESTRICT de histórico (0008).
 
+## Regras obrigatórias (ajustes aprovados)
+- Dados existentes preservados integralmente; os 4 registros sem empresa identificável ficam **sem associação** e saem num relatório para revisão manual.
+- Policies antigas só são removidas depois de validar as novas com usuários reais de teste (proprietário e funcionário vendo somente o autorizado).
+- Empresa selecionada no navegador é apenas preferência de navegação; toda autorização é decidida no banco.
+- Histórico de agendamentos preservado também quando cliente, serviço ou profissional for arquivado.
+- Prioridade: A, B, C, D. Auditoria (Fase F, parte de log) fica pós-MVP.
+- Antes de cada migration: apresentar alterações, impactos e procedimento de reversão, e aguardar aprovação.
+- Sem recriar o projeto, sem trocar a autenticação atual, sem redesign; reutilizar componentes, funções e estruturas existentes.
+- Ao final de cada fase: executar os testes disponíveis e informar quais rodaram, quais passaram e quais exigem validação manual.
+
 ## Fase A — Isolamento multiempresa (prioridade máxima)
 1. Migration aditiva: coluna `business_id` (nullable) + índice em `clients`, `services`, `tasks`, `time_blocks`; backfill inequívoco; relatório das órfãs.
 2. Trigger que preenche `business_id` em INSERT a partir da empresa do usuário quando vier vazio (compatibilidade com o app publicado).
@@ -36,7 +46,7 @@
 - Revisão de ACL/`search_path` das funções novas; limite de tentativas em `validate_business_access_code` (contador por usuário/janela).
 - Testes Vitest das regras + script com JWT real para isolamento, RLS negada, staff criando agendamento, conflito, buffer, bloqueio; lint e build.
 
-## Ordem e estimativa de créditos
+## Ordem e estimativa de esforço (estimativa, sem garantia de consumo exato)
 | Fase | Créditos |
 |---|---|
 | A Isolamento + RLS | 6–9 |
@@ -44,9 +54,9 @@
 | C Permissões/rotas | 2–4 |
 | D Agendamentos | 3–5 |
 | E Empresa atômica | 1–2 |
-| F Histórico/auditoria | 3–5 (auditoria opcional) |
+| F Arquivamento (auditoria pós-MVP) | 2–3 |
 | G Segurança/testes | 2–4 |
-| **Total** | **19–32** |
+| **Total** | **18–30** |
 
 Recomendação para o prazo: A → B → C → D primeiro (MVP funcional para funcionários); E, F, G na sequência.
 
