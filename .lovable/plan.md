@@ -61,13 +61,14 @@ BEGIN
     IF NEW.user_id IS DISTINCT FROM OLD.user_id THEN
       SELECT pg_catalog.lower(pg_catalog.btrim(u.email)) INTO _mail
         FROM auth.users u WHERE u.id = _uid AND u.email_confirmed_at IS NOT NULL;
-      IF NOT (OLD.user_id IS NULL
-              AND NEW.user_id = _uid
-              AND OLD.member_role <> 'owner'
-              AND _mail IS NOT NULL
-              AND _mail = pg_catalog.lower(pg_catalog.btrim(OLD.email))
-              AND (pg_catalog.to_jsonb(NEW) - 'user_id' - 'updated_at')
-                = (pg_catalog.to_jsonb(OLD) - 'user_id' - 'updated_at')) THEN
+      IF (OLD.user_id IS NULL
+          AND NEW.user_id IS NOT NULL AND NEW.user_id = _uid
+          AND OLD.member_role IS NOT NULL AND OLD.member_role <> 'owner'
+          AND OLD.email IS NOT NULL AND pg_catalog.btrim(OLD.email) <> ''
+          AND _mail IS NOT NULL AND _mail <> ''
+          AND _mail = pg_catalog.lower(pg_catalog.btrim(OLD.email))
+          AND (pg_catalog.to_jsonb(NEW) - 'user_id' - 'updated_at')
+            = (pg_catalog.to_jsonb(OLD) - 'user_id' - 'updated_at')) IS NOT TRUE THEN
         RAISE EXCEPTION 'user_id_immutable';
       END IF;
     END IF;
@@ -175,20 +176,46 @@ END $$;
    - a RPC atual (já está em `.lovable/snapshots/2026-12-08-pre-0005-0007.sql`);
    - o horário da implantação.
 2. **Rollback:** uma migration nova que só reaplica, com `CREATE OR REPLACE`, as duas funções do snapshot, mais a mesma verificação de ACL. Não executa UPDATE, INSERT nem DELETE, então nenhuma linha muda. Vínculos reivindicados ou criados depois continuam válidos, porque a versão antiga do guard só bloqueia trocas futuras de `user_id`.
-3. **Identificar candidatas a reivindicação (só consulta):**
+3. **Identificar candidatas a reivindicação (só consulta, executável).** Os 4 IDs são os convites reais com `user_id` nulo lidos em 08/12/2026, todos criados em 02/12/2026. O marco `2026-12-08 20:00 UTC` é anterior a qualquer Build da 0007; no Build ele será trocado pelo horário real de aplicação, gravado no snapshot pré-0007.
    ```sql
-   SELECT bm.id, bm.business_id, bm.email, bm.status, bm.member_role,
+   SELECT bm.id, bm.business_id, bm.email, bm.status, bm.member_role, bm.custom_role_id,
           bm.user_id, bm.created_at, bm.updated_at
      FROM public.business_members bm
-    WHERE bm.id IN (<ids com user_id nulo no snapshot pré-0007>)  -- user_id era nulo
-      AND bm.user_id IS NOT NULL                                  -- agora preenchido
-      AND bm.created_at < '<horário da implantação>'::timestamptz -- já existia
-      AND bm.updated_at >= '<horário da implantação>'::timestamptz -- mudou depois
+    WHERE bm.id IN ('c3a06dde-9ecf-4312-9246-575c80161833',
+                    '5eb0d81a-6c90-4d39-acae-84d342525ac4',
+                    '144fbde7-9e86-4728-9af8-d7d1f3243be2',
+                    'b3529e8d-96e5-4789-9df6-51a29a896aa2')
+      AND bm.user_id IS NOT NULL
+      AND bm.created_at < '2026-12-08 20:00:00+00'::timestamptz
+      AND bm.updated_at >= '2026-12-08 20:00:00+00'::timestamptz
     ORDER BY bm.updated_at;
    ```
-   - O resultado são **candidatas**, não prova de reivindicação pela 0007: o dono ou gerente (`manage_staff`), operações administrativas ou o `service_role` também podem alterar essas linhas.
+   Hoje essa consulta retorna 0 linhas, porque os 4 IDs ainda estão com `user_id` nulo. Cada linha que ela retornar depois é só uma candidata, nunca uma reivindicação confirmada.
 4. **Confirmação individual:** para cada candidata, conferir se a conta em `user_id` tem e-mail confirmado igual ao do convite, se a empresa é a mesma e se `member_role`, `status` e `custom_role_id` continuam iguais ao snapshot. Só depois decidir se era legítima.
 5. **Reversão de dados:** quando necessária, é uma operação separada, por id, com autorização explícita. Ela fica fora da migration de rollback.
+
+## Correção de NULL (10/12/2026)
+- **Falha da versão anterior:** `IF NOT (...)` com qualquer termo NULL resulta em NULL, o IF não dispara e a troca de `user_id` passaria sem ser bloqueada.
+- **Agora:** `IF (...) IS NOT TRUE THEN RAISE 'user_id_immutable'`. FALSE e NULL são rejeitados; só TRUE explícito libera a troca.
+- O restante da migration 0007 (RPC, verificação de ACL e regras do guard depois da exceção) fica igual ao apresentado antes.
+
+### Nulabilidade verificada (information_schema, 10/12/2026)
+| Coluna | Nula? | Default |
+|---|---|---|
+| business_members.email | NO (NOT NULL) | `''` |
+| business_members.member_role | NO (NOT NULL) | `'staff'` |
+- Por isso, `email` vazio é possível e é rejeitado pela condição `btrim(OLD.email) <> ''`.
+- `member_role` NULL é impossível pela estrutura; a checagem fica como defesa extra.
+
+### Testes negativos adicionais (todos esperam `user_id_immutable`)
+- **N10:** convite com `email = ''`.
+- **N11:** convite com `email = '   '`.
+- **N12:** `email` NULL não pode ser testado (a coluna é NOT NULL); a própria estrutura bloqueia.
+- **N13:** `member_role` NULL não pode ser testado (a coluna é NOT NULL).
+- **N14:** e-mail da sessão diferente do convite.
+- **N15:** conta com e-mail não confirmado: `_mail` é NULL, então o guard rejeita, e a RPC nem tenta reivindicar e cai no INSERT normal.
+- **N16:** conta sem e-mail em `auth.users`: `_mail` é NULL, rejeitado.
+- **N17:** `NEW.user_id` NULL: não há troca de `user_id`, então a exceção não se aplica e as regras normais seguem.
 
 ## 4. Reconfirmação
 - **Assinaturas e retornos:** `guard_business_member_change()` retorna trigger. `join_business_with_code(_code text)` retorna TABLE(business_id uuid, business_name text, member_status text). Ambas ficam iguais.
@@ -223,4 +250,4 @@ Limitações:
 | Testes positivos e negativos | NÃO COMPROVADO (não executados) |
 
 ## Estimativa
-Implementação 1–2 créditos, testes 1–2, total 2–4. Acumulado previsto: ~5–7 de 15.
+Implementação 1–2 créditos, testes 1–2, total 2–4. Acumulado previsto: ~5–7 de 15 (sem mudança).
