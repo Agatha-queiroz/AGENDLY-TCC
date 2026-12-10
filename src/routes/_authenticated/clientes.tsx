@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import type { Tables } from "@/integrations/supabase/types";
 import { formatDateBR, formatTimeShort, getStatusMeta, todayISO } from "@/lib/agendly";
+import { clientDeletionErrorMessage } from "@/lib/client-errors";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -99,6 +100,7 @@ function ClientesPage() {
       queryClient.invalidateQueries({ queryKey: ["clients"] });
       toast.success("Cliente excluído.");
     },
+    onError: (error) => toast.error(clientDeletionErrorMessage(error)),
   });
 
   function openNew() {
@@ -182,6 +184,7 @@ function ClientesPage() {
                     variant="ghost"
                     size="icon"
                     onClick={() => deleteClient.mutate(client.id)}
+                    disabled={deleteClient.isPending}
                     aria-label="Excluir cliente"
                     className="text-destructive hover:text-destructive"
                   >

@@ -1,4 +1,6 @@
 # Roadmap
+- [x] T13: FK RESTRICT aplicada (0008), erro de histórico tratado, 15 testes aprovados e registros preservados; exclusão validada em tabelas temporárias.
+- [ ] T13: verificar a mensagem de exclusão bloqueada no navegador autenticado — depende de cenário descartável autorizado, sem excluir dados reais.
 - [ ] Testes de navegador do vínculo de funcionários — aguardam contas de teste confirmadas (dono, funcionário pendente, ativo, inativo).
 - [ ] Testes SQL como `authenticated` do trigger/RPC — o ambiente não permite assumir o papel; validar com contas reais.
 - [ ] Pendências conhecidas: limite de tentativas de código; gerente pode editar permissões de cargos (custom_roles).
