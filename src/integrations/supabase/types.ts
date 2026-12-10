@@ -326,6 +326,7 @@ export type Database = {
       }
       clients: {
         Row: {
+          business_id: string | null
           created_at: string
           id: string
           name: string
@@ -336,6 +337,7 @@ export type Database = {
         }
         ComputedFields: never
         Insert: {
+          business_id?: string | null
           created_at?: string
           id?: string
           name: string
@@ -345,6 +347,7 @@ export type Database = {
           user_id: string
         }
         Update: {
+          business_id?: string | null
           created_at?: string
           id?: string
           name?: string
@@ -353,7 +356,15 @@ export type Database = {
           updated_at?: string
           user_id?: string
         }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "clients_business_id_fkey"
+            columns: ["business_id"]
+            isOneToOne: false
+            referencedRelation: "businesses"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       custom_roles: {
         Row: {
@@ -430,6 +441,7 @@ export type Database = {
       }
       services: {
         Row: {
+          business_id: string | null
           created_at: string
           description: string
           duration_minutes: number
@@ -440,6 +452,7 @@ export type Database = {
         }
         ComputedFields: never
         Insert: {
+          business_id?: string | null
           created_at?: string
           description?: string
           duration_minutes?: number
@@ -449,6 +462,7 @@ export type Database = {
           user_id: string
         }
         Update: {
+          business_id?: string | null
           created_at?: string
           description?: string
           duration_minutes?: number
@@ -457,7 +471,15 @@ export type Database = {
           price?: number
           user_id?: string
         }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "services_business_id_fkey"
+            columns: ["business_id"]
+            isOneToOne: false
+            referencedRelation: "businesses"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       staff_members: {
         Row: {
@@ -621,6 +643,7 @@ export type Database = {
       }
       tasks: {
         Row: {
+          business_id: string | null
           created_at: string
           description: string
           due_date: string | null
@@ -633,6 +656,7 @@ export type Database = {
         }
         ComputedFields: never
         Insert: {
+          business_id?: string | null
           created_at?: string
           description?: string
           due_date?: string | null
@@ -644,6 +668,7 @@ export type Database = {
           user_id: string
         }
         Update: {
+          business_id?: string | null
           created_at?: string
           description?: string
           due_date?: string | null
@@ -654,12 +679,21 @@ export type Database = {
           updated_at?: string
           user_id?: string
         }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "tasks_business_id_fkey"
+            columns: ["business_id"]
+            isOneToOne: false
+            referencedRelation: "businesses"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       time_blocks: {
         Row: {
           block_date: string
           block_type: string
+          business_id: string | null
           created_at: string
           end_time: string | null
           id: string
@@ -672,6 +706,7 @@ export type Database = {
         Insert: {
           block_date: string
           block_type: string
+          business_id?: string | null
           created_at?: string
           end_time?: string | null
           id?: string
@@ -683,6 +718,7 @@ export type Database = {
         Update: {
           block_date?: string
           block_type?: string
+          business_id?: string | null
           created_at?: string
           end_time?: string | null
           id?: string
@@ -692,6 +728,13 @@ export type Database = {
           user_id?: string
         }
         Relationships: [
+          {
+            foreignKeyName: "time_blocks_business_id_fkey"
+            columns: ["business_id"]
+            isOneToOne: false
+            referencedRelation: "businesses"
+            referencedColumns: ["id"]
+          },
           {
             foreignKeyName: "time_blocks_staff_id_fkey"
             columns: ["staff_id"]

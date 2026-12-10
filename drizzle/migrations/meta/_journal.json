@@ -64,6 +64,13 @@
       "when": 1796874313696,
       "tag": "0008_protect_client_appointment_history",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1796924736300,
+      "tag": "0009_business_id_backfill",
+      "breakpoints": true
     }
   ]
 }

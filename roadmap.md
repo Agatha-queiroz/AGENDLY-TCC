@@ -8,5 +8,5 @@
 - [ ] E3 aplicado (0007); testes autenticados de reivindicação, negativos e concorrência — NÃO VALIDADOS, aguardam conta de teste.
 - [ ] 1 agendamento (894c16ad…) sem empresa: dono da linha não tem empresa; aguarda decisão.
 - [ ] Testes de conflito simultâneo e de edição pela agenda com conta logada — NÃO VALIDADOS.
-- [ ] Fase A — M1 (business_id + backfill) aguardando aprovação; depois M2 contexto, M3 RLS restritiva, M4 FKs compostas, frontend e testes JWT.
+- [x] Fase A — M1 aplicada (0009). Pendente: depois M2 contexto, M3 RLS restritiva, M4 FKs compostas, frontend e testes JWT.
 - [ ] Fases B (contexto/seleção de empresa), C (permissões/rotas), D (agenda completa), E (empresa atômica), F (arquivamento), G (segurança/testes) — cada migration com aprovação.
