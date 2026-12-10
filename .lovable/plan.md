@@ -1,132 +1,131 @@
-# AGENDLy — Correção e evolução da arquitetura (plano em fases)
+# Fase A — Migration 2: contexto empresarial seguro (`0010_business_context_guard`)
 
-## Estado confirmado nesta análise
-- 3 empresas; nenhum dono com mais de uma empresa → backfill por `user_id → businesses.user_id` é inequívoco.
-- Registros sem empresa identificável (dono sem empresa, conta `6b693965…`): 1 cliente, 1 serviço, 1 tarefa, 1 agendamento. Serão **listados para revisão**, nunca atribuídos.
-- `staff_members`: todos com `business_id`. `time_blocks`: todos com dono que possui empresa.
-- Já existem e serão reaproveitados: `resolveAccess`, `join_business_with_code`, `business_members_guard`, `custom_roles_guard`, `appointments_guard` (0005), FK RESTRICT de histórico (0008).
+## Respostas às verificações
+| Pergunta | Resposta |
+|---|---|
+| Órfãos continuam sem associação ao serem atualizados? | Sim. Em UPDATE, `business_id` só pode permanecer igual (`business_id_immutable`); nulo continua nulo. O trigger nunca preenche em UPDATE. Só manutenção sem sessão pode corrigi-los, com sua autorização. |
+| Como identifica proprietários e funcionários? | Reaproveita as funções existentes: `public.is_business_owner` (dono por `businesses.user_id` ou vínculo owner ativo), `public.is_business_member` (dono ou membro `ativo`) e `public.has_business_permission` (dono ou membro `ativo` cujo cargo tem a permissão). Sempre chamadas com `auth.uid()`, nunca com UID vindo do app. Pendentes e inativos não contam. |
+| Usuário com várias empresas? | Sem `business_id` informado → erro `business_context_required`; o app deverá enviar a empresa ativa (Fase B). Com uma única empresa autorizada → preenchimento automático. Nenhuma → `business_forbidden`. |
+| ID de empresa informado manualmente? | Validado contra a permissão da tabela para o `auth.uid()`; sem permissão → `business_forbidden`, mesmo que o ID exista. |
+| Proteção SECURITY DEFINER? | `SET search_path = ''`, todos os objetos qualificados (`public.`, `pg_catalog.`), EXECUTE revogado de PUBLIC/anon/authenticated e mantido só para postgres/service_role; bloco final confere `prosecdef`, `proconfig` e privilégios efetivos (inclui herança de PUBLIC) e aborta a migration se divergir. |
+| Manutenção sem sessão? | `auth.uid()` nulo → registro passa sem alteração, igual aos guards existentes (`business_members_guard`, `custom_roles_guard`). |
 
-## Regras obrigatórias (ajustes aprovados)
-- Dados existentes preservados integralmente; os 4 registros sem empresa identificável ficam **sem associação** e saem num relatório para revisão manual.
-- Policies antigas só são removidas depois de validar as novas com usuários reais de teste (proprietário e funcionário vendo somente o autorizado).
-- Empresa selecionada no navegador é apenas preferência de navegação; toda autorização é decidida no banco.
-- Histórico de agendamentos preservado também quando cliente, serviço ou profissional for arquivado.
-- Cada migration é apresentada (alterações, impactos, reversão) e só executada após aprovação explícita; ao fim de cada fase, testes e nova autorização.
-- Fase E é antecipada se o cadastro do MVP depender dela; testes de segurança acompanham todas as fases.
-- Fase D revisa também fuso horário (armazenado x exibido).
-- Prioridade: A, B, C, D. Auditoria (Fase F, parte de log) fica pós-MVP.
-- Antes de cada migration: apresentar alterações, impactos e procedimento de reversão, e aguardar aprovação.
-- Sem recriar o projeto, sem trocar a autenticação atual, sem redesign; reutilizar componentes, funções e estruturas existentes.
-- Ao final de cada fase: executar os testes disponíveis e informar quais rodaram, quais passaram e quais exigem validação manual.
+## Permissão exigida por tabela
+| Tabela | Permissão para gravar |
+|---|---|
+| clients | `manage_clients` |
+| services | `manage_services` |
+| time_blocks | `edit_agenda` |
+| tasks | membro ativo da empresa |
+(Dono sempre autorizado.) `appointments` não recebe este trigger: segue no `appointments_guard`, que será ajustado na Fase D para a mesma regra, sem duplicar lógica.
 
-## Fase A — Isolamento multiempresa (proposta técnica detalhada)
+## SQL completo
+```sql
+CREATE OR REPLACE FUNCTION public.enforce_business_context()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  _uid  uuid := auth.uid();
+  _perm text := NULLIF(TG_ARGV[0], '');
+  _ids  uuid[];
+BEGIN
+  -- Manutenção sem sessão: comportamento igual aos guards existentes
+  IF _uid IS NULL THEN RETURN NEW; END IF;
 
-### A.0 Situação atual relevante
-- `clients`, `services`, `tasks`, `time_blocks`, `appointments`, `staff_members`: cada uma tem **uma única** policy permissiva `FOR ALL TO authenticated` com `auth.uid() = user_id` (acesso pelo criador da linha, não pela empresa).
-- `appointments` e `staff_members` já têm `business_id`; os outros quatro não.
-- `has_business_permission(_user_id, …)` aceita qualquer UID; nas policies sempre será chamado com `(select auth.uid())`.
+  IF TG_OP = 'UPDATE' THEN
+    IF NEW.business_id IS DISTINCT FROM OLD.business_id THEN
+      RAISE EXCEPTION 'business_id_immutable';
+    END IF;
+    -- Órfão permanece órfão; acesso a ele continua regido pela RLS atual
+    IF NEW.business_id IS NULL THEN RETURN NEW; END IF;
+  ELSIF NEW.business_id IS NULL THEN
+    SELECT pg_catalog.array_agg(b.id) INTO _ids
+      FROM public.businesses b
+     WHERE (b.user_id = _uid
+            OR EXISTS (SELECT 1 FROM public.business_members bm
+                        WHERE bm.business_id = b.id AND bm.user_id = _uid AND bm.status = 'ativo'))
+       AND CASE WHEN _perm IS NULL THEN public.is_business_member(_uid, b.id)
+                ELSE public.has_business_permission(_uid, b.id, _perm) END;
+    IF _ids IS NULL OR pg_catalog.cardinality(_ids) = 0 THEN
+      RAISE EXCEPTION 'business_forbidden';
+    ELSIF pg_catalog.cardinality(_ids) > 1 THEN
+      RAISE EXCEPTION 'business_context_required';
+    END IF;
+    NEW.business_id := _ids[1];
+    RETURN NEW;
+  END IF;
 
-### A.1 Migration 1 — colunas, backfill, índices (aditiva)
-- `ADD COLUMN business_id uuid NULL REFERENCES businesses(id)` em clients, services, tasks, time_blocks.
-- Backfill só onde o dono da linha possui exatamente uma empresa (`businesses.user_id`), condição já comprovada para os 3 donos.
-- Os 4 registros sem empresa (1 cliente, 1 serviço, 1 tarefa, 1 agendamento) ficam com `business_id` nulo; relatório com seus IDs gravado em `.lovable/snapshots/` e devolvido na resposta.
-- Índices `(business_id)` e, onde a tela ordena, `(business_id, created_at desc)`.
-- Impacto: nenhum na tela atual (policies inalteradas). Reversão: colunas podem ficar sem uso (comentário DEPRECATED); nenhum dado é perdido.
+  -- business_id informado (INSERT) ou existente (UPDATE): validar vínculo e permissão
+  IF NOT (CASE WHEN _perm IS NULL THEN public.is_business_member(_uid, NEW.business_id)
+               ELSE public.has_business_permission(_uid, NEW.business_id, _perm) END) THEN
+    RAISE EXCEPTION 'business_forbidden';
+  END IF;
+  RETURN NEW;
+END $$;
 
-### A.2 Migration 2 — trigger de contexto da empresa
-Função única `resolve_business_context()` (SECURITY DEFINER, `search_path=''`, EXECUTE só postgres/service_role) usada por um trigger BEFORE INSERT/UPDATE em clients, services, tasks, time_blocks (appointments segue no `appointments_guard`, que será ajustado para a mesma regra, sem duplicar):
-- `business_id` informado → exige vínculo autorizado do `auth.uid()` (dono ou membro `ativo` com a permissão da tabela); senão `business_forbidden`.
-- `business_id` vazio e usuário com **uma** empresa autorizada → preenche.
-- Vazio e **várias** empresas → `business_context_required`.
-- Vazio e **nenhuma** → `business_forbidden`.
-- UPDATE não pode trocar `business_id` (`business_id_immutable`).
-- Chamadas sem sessão (manutenção/service_role) passam sem alteração, como nos guards existentes.
-- Impacto: o app publicado continua gravando sem enviar `business_id` (os donos atuais têm uma empresa). Reversão: `DROP TRIGGER` + `DROP FUNCTION`; dados intactos.
+REVOKE ALL ON FUNCTION public.enforce_business_context() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.enforce_business_context() TO service_role;
 
-### A.3 Migration 3 — transição segura de RLS (policy RESTRITIVA)
-Como policies permissivas somam por OR, as novas regras entram como **RESTRICTIVE** (somadas por AND a qualquer permissiva). Assim a policy antiga deixa de autorizar sozinha:
+CREATE TRIGGER clients_business_context BEFORE INSERT OR UPDATE ON public.clients
+  FOR EACH ROW EXECUTE FUNCTION public.enforce_business_context('manage_clients');
+CREATE TRIGGER services_business_context BEFORE INSERT OR UPDATE ON public.services
+  FOR EACH ROW EXECUTE FUNCTION public.enforce_business_context('manage_services');
+CREATE TRIGGER time_blocks_business_context BEFORE INSERT OR UPDATE ON public.time_blocks
+  FOR EACH ROW EXECUTE FUNCTION public.enforce_business_context('edit_agenda');
+CREATE TRIGGER tasks_business_context BEFORE INSERT OR UPDATE ON public.tasks
+  FOR EACH ROW EXECUTE FUNCTION public.enforce_business_context('');
 
-```text
-acesso = (permissiva antiga OR permissiva nova) AND restritiva
+-- Pós-checagem: aborta tudo se algo divergir (não corrige privilégios automaticamente)
+DO $$
+DECLARE _f oid := 'public.enforce_business_context()'::regprocedure; _err text := '';
+BEGIN
+  IF NOT (SELECT prosecdef FROM pg_catalog.pg_proc WHERE oid = _f) THEN _err := _err || ' not_secdef'; END IF;
+  IF (SELECT proconfig FROM pg_catalog.pg_proc WHERE oid = _f) IS DISTINCT FROM ARRAY['search_path=""'] THEN _err := _err || ' search_path'; END IF;
+  IF pg_catalog.has_function_privilege('anon', _f, 'EXECUTE') THEN _err := _err || ' anon_exec'; END IF;
+  IF pg_catalog.has_function_privilege('authenticated', _f, 'EXECUTE') THEN _err := _err || ' auth_exec'; END IF;
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_proc p, pg_catalog.aclexplode(p.proacl) a WHERE p.oid = _f AND a.grantee = 0) THEN _err := _err || ' public_exec'; END IF;
+  IF NOT pg_catalog.has_function_privilege('service_role', _f, 'EXECUTE') THEN _err := _err || ' service_role_missing'; END IF;
+  IF (SELECT count(*) FROM pg_catalog.pg_trigger WHERE tgfoid = _f AND NOT tgisinternal) <> 4 THEN _err := _err || ' triggers'; END IF;
+  IF (SELECT count(*) FROM public.clients WHERE business_id IS NULL) <> 1
+     OR (SELECT count(*) FROM public.services WHERE business_id IS NULL) <> 1
+     OR (SELECT count(*) FROM public.tasks WHERE business_id IS NULL) <> 1 THEN _err := _err || ' orphans_changed'; END IF;
+  IF _err <> '' THEN RAISE EXCEPTION 'post_check_failed:%', _err; END IF;
+END $$;
 ```
 
-Restritiva por tabela (`TO authenticated`, todas as operações):
-`(business_id IS NOT NULL AND is_business_member((select auth.uid()), business_id))
- OR (business_id IS NULL AND user_id = (select auth.uid()))`
-— a segunda parte mantém os 4 órfãos visíveis apenas ao próprio dono, sem associá-los.
+## Impactos nas funcionalidades atuais
+- Donos (cada um tem uma empresa): continuam cadastrando clientes, serviços, tarefas e bloqueios sem mudança no app; o `business_id` passa a ser preenchido automaticamente.
+- Editar registros existentes: funciona; trocar a empresa de um registro passa a ser recusado.
+- Funcionários: as policies atuais ainda só deixam cada um gravar os próprios registros; com este trigger, um funcionário ativo só grava se o cargo tiver a permissão da tabela. Antes ele gravava sem empresa.
+- Conta sem empresa (`6b693965…`): não consegue criar novos registros (hoje já não entra no painel). Os órfãos existentes continuam editáveis por ela, sem associação.
+- O app ainda mostra mensagem genérica para os novos erros; mensagens claras entram no frontend da Fase A.
+- Regras de leitura (RLS) não mudam nesta migration.
 
-Permissivas novas (lado a lado com as antigas), por permissão:
-| Tabela | Ler | Criar/editar/excluir |
-|---|---|---|
-| appointments | `view_agenda` | `edit_agenda` |
-| clients | `manage_clients` ou `edit_agenda` | `manage_clients` |
-| services | membro ativo | `manage_services` |
-| staff_members | membro ativo | `manage_staff` |
-| time_blocks | `view_agenda` | `edit_agenda` |
-| tasks | membro ativo | membro ativo |
-(Dono sempre passa via `is_business_owner`.)
+## Testes previstos
+1. Pós-checagem automática acima (ACL, search_path, 4 triggers, órfãos intactos).
+2. Consulta read-only antes/depois: contagens e IDs órfãos iguais.
+3. Script com sessão real (conta descartável + duas empresas sintéticas, como no E3), teardown por IDs fixos:
+   - dono com 1 empresa insere sem `business_id` → preenchido;
+   - informa empresa alheia → `business_forbidden`;
+   - membro de 2 empresas sem contexto → `business_context_required`;
+   - membro pendente/inativo → `business_forbidden`;
+   - membro ativo sem `manage_clients` → recusado em clientes, aceito em tarefas;
+   - UPDATE trocando `business_id` → `business_id_immutable`.
+   (O script depende da sua autorização para criar os dados sintéticos.)
+4. Vitest e build.
 
-- Efeito imediato: criador que saiu da empresa perde acesso; staff `ativo` passa a ver os dados da empresa conforme cargo; outra empresa continua bloqueada mesmo trocando IDs no navegador.
-- Impacto: funcionário só consegue gravar após o frontend enviar/aceitar `business_id` (Fase A.5); donos não são afetados.
-- Reversão: `DROP POLICY` das restritivas e novas permissivas → volta exatamente ao estado atual.
+## Reversão (sem perda de dados)
+```sql
+DROP TRIGGER IF EXISTS clients_business_context ON public.clients;
+DROP TRIGGER IF EXISTS services_business_context ON public.services;
+DROP TRIGGER IF EXISTS time_blocks_business_context ON public.time_blocks;
+DROP TRIGGER IF EXISTS tasks_business_context ON public.tasks;
+DROP FUNCTION IF EXISTS public.enforce_business_context();
+```
+Valores de `business_id` já gravados permanecem; nenhuma linha é alterada pela reversão.
 
-### A.4 Migration 4 — integridade composta
-- `UNIQUE (id, business_id)` em clients, services, staff_members.
-- FKs compostas em appointments `(client_id, business_id)`, `(service_id, business_id)`, `(staff_id, business_id)` e em time_blocks `(staff_id, business_id)`, criadas `NOT VALID`, conferidas por consulta e depois `VALIDATE`. Linhas com `business_id` nulo não são afetadas (MATCH SIMPLE).
-- Mantém a FK `ON DELETE RESTRICT` de histórico (0008).
-- Reversão: `DROP CONSTRAINT`, sem efeito em dados.
-
-### A.5 Frontend (sem redesign)
-- Consultas de clientes, serviços, tarefas, bloqueios, agenda e funcionários passam a filtrar por `business_id` do contexto ativo (preferência de navegação) e a enviá-lo nas gravações; o banco decide.
-- Mensagens para `business_forbidden` / `business_context_required` reaproveitando o padrão de `appointment-errors.ts`.
-
-### A.6 Validação (antes de remover policies antigas)
-- Script com JWT real (conta descartável, empresas sintéticas A e B, como no teste E3): dono A vê só A; staff ativo com cargo X vê/edita só o permitido; staff pendente/inativo vê nada; usuário de B não lê nem altera A trocando IDs; órfãos visíveis só ao dono; FKs compostas recusam mistura de empresas; teardown por IDs fixos.
-- Vitest + build após cada migration.
-- **Só após aprovação dos resultados**: migration separada removendo as policies `auth.uid() = user_id`.
-
-### A.7 Estimativa (aproximada, não garantida)
-A.1–A.2: 2–3 · A.3–A.4: 2–3 · A.5: 2–3 · A.6: 1–2 → total da Fase A ~7–11.
-
-## Fase B — Login único e contexto de empresa
-- Mantém a tela atual (e-mail/senha + Google). Sem escolha de tipo de conta que conceda privilégio.
-- `resolveAccess` passa a devolver a lista de vínculos; com mais de um, tela simples de seleção de empresa; empresa ativa guardada na sessão do navegador (apenas preferência, o banco valida).
-- Pendente/inativo/sem vínculo seguem em `/aguardando`.
-
-## Fase C — Permissões reais
-- Menu filtrado e `beforeLoad` por rota com base em `permissions.ts`.
-- Banco: mesmas permissões nas policies da Fase A. Guards existentes já bloqueiam autoelevação.
-
-## Fase D — Agendamentos
-- Ampliar `appointments_guard` (sem duplicar): profissional habilitado no serviço (`staff_services`), duração + `buffer_minutes`, escala (`staff_schedules`), feriados fechados, `time_blocks` e folgas aprovadas. Cancelados não contam. Advisory lock já existente.
-- Agenda grava `business_id` sempre; mensagens novas em `appointment-errors.ts`.
-
-## Fase E — Criação de empresa atômica
-- RPC `create_owner_business` (SECURITY DEFINER, `search_path=''`): empresa + vínculo owner + cargo padrão + código seguro numa transação; `ensureOwnerBusiness` passa a chamá-la e trata erros.
-
-## Fase F — Histórico e auditoria
-- Arquivamento lógico (`archived_at`) em clientes, serviços e profissionais; telas escondem arquivados, agenda antiga continua exibindo nomes.
-- Tabela `audit_log` (empresa, usuário, ação, entidade, data) preenchida por triggers; leitura só para owner. Pode ficar pós-MVP.
-
-## Fase G — Segurança e testes
-- Revisão de ACL/`search_path` das funções novas; limite de tentativas em `validate_business_access_code` (contador por usuário/janela).
-- Testes Vitest das regras + script com JWT real para isolamento, RLS negada, staff criando agendamento, conflito, buffer, bloqueio; lint e build.
-
-## Ordem e estimativa de esforço (estimativa, sem garantia de consumo exato)
-| Fase | Créditos |
-|---|---|
-| A Isolamento + RLS | 7–11 |
-| B Login/contexto | 2–3 |
-| C Permissões/rotas | 2–4 |
-| D Agendamentos | 3–5 |
-| E Empresa atômica | 1–2 |
-| F Arquivamento (auditoria pós-MVP) | 2–3 |
-| G Segurança/testes | 2–4 |
-| **Total** | **18–30** |
-
-Recomendação para o prazo: A → B → C → D primeiro (MVP funcional para funcionários); E, F, G na sequência.
-
-## Riscos
-- Remover policies antigas antes do frontend migrar quebraria o app: por isso convivência + validação.
-- 4 registros órfãos ficam sem empresa até decisão sua.
-- Nada é apagado; migrations só aditivas.
+## Estimativa
+~1–2 créditos para aplicar e verificar; ~1 adicional para o script de sessão real (estimativa, não garantia).
