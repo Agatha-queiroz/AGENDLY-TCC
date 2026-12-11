@@ -1,4 +1,6 @@
 # Roadmap
+- [x] Correção dos três helpers aplicada (0011): snapshot registrado; ACL, configuração, definições instaladas e hashes de dados/policies/triggers/M2 conferidos; sem Build ou Migration 3.
+- [ ] Testes com JWT real dos helpers corrigidos (consulta própria/terceiros, dono, funcionário ativo/pendente/inativo e regressão M2) — dependem de sessões e cenário isolado autorizado.
 - [x] T13: FK RESTRICT aplicada (0008), erro de histórico tratado, 15 testes aprovados e registros preservados; exclusão validada em tabelas temporárias.
 - [ ] T13: verificar a mensagem de exclusão bloqueada no navegador autenticado — depende de cenário descartável autorizado, sem excluir dados reais.
 - [ ] Testes de navegador do vínculo de funcionários — aguardam contas de teste confirmadas (dono, funcionário pendente, ativo, inativo).
