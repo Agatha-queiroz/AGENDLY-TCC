@@ -80,7 +80,8 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
-      { name: "theme-color", content: "oklch(0.26 0.065 305)" },
+      { name: "theme-color", content: "#2b1b3d" },
+      { name: "application-name", content: "AGENDLy" },
       { name: "mobile-web-app-capable", content: "yes" },
       { name: "apple-mobile-web-app-capable", content: "yes" },
       { name: "apple-mobile-web-app-status-bar-style", content: "default" },
@@ -105,8 +106,9 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
         href: appCss,
       },
       { rel: "icon", href: "/favicon.ico", type: "image/x-icon" },
+      { rel: "icon", href: "/icon-192.png", sizes: "192x192", type: "image/png" },
       { rel: "manifest", href: "/manifest.webmanifest" },
-      { rel: "apple-touch-icon", href: "/icon-192.png" },
+      { rel: "apple-touch-icon", href: "/icon-192.png", sizes: "192x192" },
     ],
   }),
   shellComponent: RootShell,
@@ -129,16 +131,23 @@ function RootShell({ children }: { children: ReactNode }) {
   );
 }
 
+let serviceWorkerConfigured = false;
+
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
   const router = useRouter();
 
   useEffect(() => {
-    if (!("serviceWorker" in navigator)) return;
+    if (!window.isSecureContext || !("serviceWorker" in navigator)) return;
+    if (serviceWorkerConfigured) return;
+    serviceWorkerConfigured = true;
+
     const hostname = window.location.hostname.toLowerCase();
     const previewDomain = /\.(?:lovable\.app|gpt-eng\.com|gptengineer\.run)$/.test(hostname);
     const previewLabel = /^(?:id-preview|preview)(?:-[a-z0-9]+)?--.+$/.test(hostname.split(".")[0] ?? "");
-    const refused = !import.meta.env.PROD || window.self !== window.top ||
+    const refused =
+      !import.meta.env.PROD ||
+      window.self !== window.top ||
       (previewDomain && previewLabel) ||
       (previewDomain && hostname.split(".")[0] === "project--b37e56c1-708f-4e3d-a3ef-27d94a1d22e8-dev") ||
       /(^|\.)(?:lovableproject\.com|lovableproject-dev\.com|beta\.lovable\.dev)$/.test(hostname) ||
@@ -147,15 +156,38 @@ function RootComponent() {
     async function configureAppWorker() {
       if (refused) {
         const registrations = await navigator.serviceWorker.getRegistrations();
-        await Promise.all(registrations.filter((registration) => {
-          const worker = registration.active ?? registration.waiting ?? registration.installing;
-          return worker && new URL(worker.scriptURL).pathname === "/sw.js";
-        }).map((registration) => registration.unregister()));
+        await Promise.all(
+          registrations
+            .filter((registration) => {
+              const worker = registration.active ?? registration.waiting ?? registration.installing;
+              return worker && new URL(worker.scriptURL).pathname === "/sw.js";
+            })
+            .map((registration) => registration.unregister()),
+        );
         return;
       }
-      await navigator.serviceWorker.register("/sw.js", { scope: "/", updateViaCache: "none" });
+
+      const existing = await navigator.serviceWorker.getRegistration("/");
+      const existingWorker = existing?.active ?? existing?.waiting ?? existing?.installing;
+      const registration =
+        existing && existingWorker && new URL(existingWorker.scriptURL).pathname === "/sw.js"
+          ? existing
+          : await navigator.serviceWorker.register("/sw.js", { scope: "/", updateViaCache: "none" });
+
+      registration.addEventListener("updatefound", () => {
+        const nextWorker = registration.installing;
+        if (!nextWorker) return;
+        nextWorker.addEventListener("statechange", () => {
+          if (nextWorker.state === "installed" && navigator.serviceWorker.controller) {
+            nextWorker.postMessage({ type: "SKIP_WAITING" });
+          }
+        });
+      });
+
+      await registration.update();
     }
     void configureAppWorker().catch((error: unknown) => {
+      serviceWorkerConfigured = false;
       console.warn("AGENDLy: não foi possível configurar o service worker.", error);
     });
   }, []);

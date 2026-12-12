@@ -1,16 +1,39 @@
 {
   "id": "/",
-  "name": "AGENDLy — Gestão inteligente de agendamentos",
+  "name": "AGENDLy",
   "short_name": "AGENDLy",
+  "description": "Organize sua rotina, gerencie sua equipe e ofereça a melhor experiência para seus clientes.",
   "lang": "pt-BR",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "orientation": "portrait-primary",
-  "theme_color": "oklch(0.26 0.065 305)",
-  "background_color": "oklch(0.95 0.014 82)",
+  "theme_color": "#2b1b3d",
+  "background_color": "#f3eee4",
   "icons": [
-    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
-    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
   ]
 }
