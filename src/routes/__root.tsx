@@ -80,6 +80,11 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
+      { name: "theme-color", content: "oklch(0.26 0.065 305)" },
+      { name: "mobile-web-app-capable", content: "yes" },
+      { name: "apple-mobile-web-app-capable", content: "yes" },
+      { name: "apple-mobile-web-app-status-bar-style", content: "default" },
+      { name: "apple-mobile-web-app-title", content: "AGENDLy" },
       { title: "Agendly — Gestão inteligente de agendamentos" },
       { name: "description", content: "Organize sua rotina, gerencie sua equipe e ofereça a melhor experiência para seus clientes." },
       { name: "author", content: "Agendly" },
@@ -100,6 +105,8 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
         href: appCss,
       },
       { rel: "icon", href: "/favicon.ico", type: "image/x-icon" },
+      { rel: "manifest", href: "/manifest.webmanifest" },
+      { rel: "apple-touch-icon", href: "/icon-192.png" },
     ],
   }),
   shellComponent: RootShell,
@@ -125,6 +132,33 @@ function RootShell({ children }: { children: ReactNode }) {
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
   const router = useRouter();
+
+  useEffect(() => {
+    if (!("serviceWorker" in navigator)) return;
+    const hostname = window.location.hostname.toLowerCase();
+    const previewDomain = /\.(?:lovable\.app|gpt-eng\.com|gptengineer\.run)$/.test(hostname);
+    const previewLabel = /^(?:id-preview|preview)(?:-[a-z0-9]+)?--.+$/.test(hostname.split(".")[0] ?? "");
+    const refused = !import.meta.env.PROD || window.self !== window.top ||
+      (previewDomain && previewLabel) ||
+      (previewDomain && hostname.split(".")[0] === "project--b37e56c1-708f-4e3d-a3ef-27d94a1d22e8-dev") ||
+      /(^|\.)(?:lovableproject\.com|lovableproject-dev\.com|beta\.lovable\.dev)$/.test(hostname) ||
+      new URLSearchParams(window.location.search).get("sw") === "off";
+
+    async function configureAppWorker() {
+      if (refused) {
+        const registrations = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(registrations.filter((registration) => {
+          const worker = registration.active ?? registration.waiting ?? registration.installing;
+          return worker && new URL(worker.scriptURL).pathname === "/sw.js";
+        }).map((registration) => registration.unregister()));
+        return;
+      }
+      await navigator.serviceWorker.register("/sw.js", { scope: "/", updateViaCache: "none" });
+    }
+    void configureAppWorker().catch((error: unknown) => {
+      console.warn("AGENDLy: não foi possível configurar o service worker.", error);
+    });
+  }, []);
 
   useEffect(() => {
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event) => {
