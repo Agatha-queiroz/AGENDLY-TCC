@@ -1,4 +1,4 @@
-# AGENDLy — Projeto Mini SaaS (TCC)
+# AGENDLY — Projeto Mini SaaS (TCC)
 
 Sistema web de agendamento e gestão para pequenos negócios e profissionais autônomos, desenvolvido no âmbito do **TCC — Desenvolvimento de um Mini SaaS (Trilhas 5)**[cite: 1, 3].
 
